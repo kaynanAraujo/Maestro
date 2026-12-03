@@ -1,0 +1,276 @@
+# P0 Security Foundation — estado atual
+
+Atualizado em 2026-12-03. **Status: P0 fechada para desenvolvimento, com riscos aceitos registrados** (seção "Riscos residuais aceitos"). Commit local na branch `p0-electron-45`, sem push. **Releases públicas continuam bloqueadas até haver certificado Authenticode válido.** Ver "Status final" no fim deste documento.
+
+Instalação via `npx` e atualização via `git clone` foram removidas do código de produção. Instalação e atualização de Skills continuam bloqueadas. Importação e restauração exigem veredito `approved` de um scanner. Como não há scanner aprovado (o adaptador padrão responde `inconclusive`), as duas operações ficam bloqueadas na prática. A rede começa desligada e exige opt-in.
+
+**Sem assinatura digital por enquanto:** releases públicas estão bloqueadas até haver certificado Authenticode válido. Builds locais são sem assinatura e não devem ser distribuídos (ver seção 7).
+
+**Fechamento:** item 8 da auditoria aplicado (removidos o `catalogo.json` da raiz, idêntico a `dados/catalogo.json`, a pasta `legado/` e a referência no `LEIAME.md`; grep confirmou que nada mais os referenciava). Corrigido o falso positivo do `verify-package.js`: os marcadores de teste (`hold`, `testOps`) só contam como palavra inteira, então literais como `threshold` não reprovam o pacote; o literal isolado `hold` continua reprovando (teste novo, que falhava sem a correção). 99 testes.
+
+**Correções da auditoria (itens 1, 2, 3, 6 e 7):**
+- **Monitor** (`main/monitor.js`): a checagem periódica não lança mais exceção quando a pasta de skills não existe (antes virava exceção não tratada no processo principal a cada 15 s).
+- **Backups** (`main/store.js`): backup só para dados do usuário (anotações, categorias, perfis e remoção de entrada do catálogo). `log()`, `estado.json` e o salvamento automático do catálogo em `scan()` não geram mais backup. Antes, cada troca de modo gerava 2 backups, e com a quota cheia o `scan()` inteiro falhava e a lista de skills sumia.
+- **Hash do inventário** (`main/security.js`, `ArtifactInventory`): cada arquivo entra no hash como `caminho relativo \0 tamanho \0 conteúdo`. Antes, caminho e conteúdo eram concatenados sem separador, e `{x:"yz"}` e `{xy:"z"}` tinham o mesmo hash. **Os hashes gravados mudam:** os valores `sha256`/`baseline` já gravados em `origens-skills.json` deixam de bater com o cálculo novo. Isso não tem efeito hoje, porque **a atualização de skills está suspensa** (`SkillUpdates.check/update` sempre recusam). Quando ela for reativada, as linhas de base precisam ser recalculadas. Vereditos e transações recalculam os dois lados com a mesma função, então não são afetados.
+- **Removidos:** `IntegrityManager` e `DiscoveryEngine` (sem uso) e a validação de nome duplicada em `Store.folder()` (redundante com `validName()`, verificado).
+- 3 testes novos, cada um falhando sem a sua correção e passando com ela (98 testes no total).
+
+**Evidência da etapa B (Electron 45, branch local `p0-electron-45`):** `electron` 39.8.10 → **45.6.0**; `electron-builder` mantido em 26.18.1 (sem restrição de versão do Electron). `node --test` com 95 testes, 95 aprovados, 0 falhas e 0 ignorados; `node scripts/lint.js` verificou 24 arquivos; `npm audit` foi de 9 para 7 achados (6 moderados, 1 alto). Build de verificação sem assinatura, fora de `dist/` (idêntico, 100 arquivos): wire `010011011`, `verify-package.js` aprovado, helper empacotado recusando `hold` e verificador reprovando o helper de teste. Teste via `file://` aprovado, com `%APPDATA%\Maestro` intacto (seção 7).
+
+**Evidência da etapa A (`hold` fora da produção e riscos aceitos):** `node --test` com 95 testes, 95 aprovados, 0 falhas e 0 ignorados; `node scripts/lint.js` verificou 23 arquivos; `npm audit` sem mudança (9 achados: 6 moderados, 3 altos); `package.json` e `package-lock.json` não foram alterados nesta etapa (`8dff4e6a…67fc`). Helper de produção recompilado sem operações de teste: `adcb61e9…4814`. Build de verificação sem assinatura, fora de `dist/` (que ficou idêntico, 102 arquivos): wire `01001101`, `verify-package.js` aprovado, helper empacotado com o hash de produção respondendo `unknown-operation` a `hold`.
+
+**Evidência da etapa de atualização das ferramentas de build:** `node --test` com 93 testes, 93 aprovados, 0 falhas e 0 ignorados, em três execuções seguidas; `node scripts/lint.js` verificou 23 arquivos; `npm audit` foi de 10 para 9 achados (detalhes abaixo). O build de verificação com `electron-builder` 26.18.1 manteve o wire `01001101`.
+
+**Evidência da etapa da quarentena e build:** `node --test` com 93 testes, 93 aprovados, 0 falhas e 0 ignorados; `node scripts/lint.js` verificou 23 arquivos; helper atualizado (`c088d3e5…72aff`); `package-lock.json` inalterado (`ce3d568a…`). Ambiente: Windows 11, Node v26.13.1.
+
+**Evidência da etapa anterior (helper nativo):** 88 testes aprovados; cinco correções passaram por red-green (revertidas, o teste falhou; restauradas com hash idêntico, voltou a passar).
+
+## 1. Helper nativo do Windows (decisão: opção A)
+
+Implementado em `native/maestro-fs-helper.cs`, `scripts/build-helper.js` e `main/win-fs.js`. Testes em `test/win-fs-helper.test.js`.
+
+**Como funciona:**
+- Programa em C# compilado pelo `csc.exe` do .NET Framework 4 que vem com o Windows. Nenhuma dependência foi instalada. Não há PowerShell nem compilação em tempo de execução.
+- Operações: `inspect`, `move`, `delete` e `version`. Todas abrem objetos com `FILE_FLAG_OPEN_REPARSE_POINT`, ou seja, **nunca seguem reparse points**.
+- Cada componente do caminho, a partir da raiz autorizada, é aberto e conferido pelo handle: precisa ser diretório real, não reparse point, e o caminho final precisa bater com `GetFinalPathNameByHandle`. Os handles ficam abertos sem `FILE_SHARE_DELETE` durante toda a operação.
+- **Evidência:** enquanto o helper mantém a cadeia aberta, renomear um ancestral falha (`EPERM`) e renomear o diretório travado também (`EBUSY`). Depois de liberar, a operação volta a ser possível.
+- `move` faz rename pelo handle (`SetFileInformationByHandle(FileRenameInfo)`, sem substituir destino existente) e confere FileId e volume depois. `delete` remove links como links, sem tocar o alvo, e exclui por disposição no handle.
+- Recusa: origem que é reparse point, hardlink, destino existente, caminho fora da raiz, UNC, prefixo `\\?\`, ADS, `..`, componentes terminados em ponto ou espaço, curingas, caminho não canônico (inclusive aliases 8.3, pela comparação com o caminho final) e operação desconhecida.
+
+**Integridade:**
+- O caminho absoluto do executável é fixo.
+- O SHA-256 está fixado em `native/fs-helper.json`. No app empacotado, esse manifesto fica dentro do ASAR, protegido pela integridade do ASAR, e o executável fica em `app.asar.unpacked`.
+- O hash é conferido antes de **cada** execução. O processo roda com `shell:false` e ambiente mínimo (`SystemRoot` e `WINDIR`). Os argumentos são validados no Node antes de executar e de novo no helper.
+- Helper ausente, adulterado, com manifesto inválido ou versão incompatível bloqueia todas as mutações no Windows (testado).
+- **Operação de teste `hold` fora da produção (etapa A):** `hold` só é compilada com `/define:MAESTRO_TEST_OPS`. O binário de produção (`native/bin`, o único empacotado) não a contém e responde `unknown-operation`. O build de teste é gerado por `buildTestHelper()` numa pasta temporária do próprio teste; gravar dentro de `native/` é recusado, e ele nunca é fixado no manifesto. O build de teste se identifica com `"testOps":true` na resposta de `version`.
+- `verify-package.js` (chamado também por `build-signed.js`) reprova o pacote se o helper empacotado contiver os literais de teste `hold` ou `testOps` (checagem estática dos bytes, sem executar), mesmo com hash coerente com o manifesto. Testes: `test/win-fs-helper.test.js` (produção recusa `hold`; o build de teste aceita; `native/` é recusado como destino) e `test/package-verification.test.js` (helper de produção real passa; build de teste real é reprovado; `build.files` só leva de `native/` o manifesto e o binário de produção). No build de verificação real, trocar o helper pelo build de teste fez o pacote ser reprovado.
+
+**Onde é usado:** promoção e recuperação de transações, `remove` (mover para `_removidas`), `mode` (renomear `SKILL.md` ⇄ `.disabled`) e a exclusão confirmada de retenção. Em POSIX, essas operações usam `fs` do Node com checagens por `lstat`, sem garantia por handle.
+
+**O que continua sem garantia no Windows:**
+- **Leituras e escritas por caminho** (a escrita de `mode()` é risco residual aceito; ver "Riscos residuais aceitos"): inventário e hash (leitura), escrita do YAML em `mode()`, cópia para a quarentena, journal e lock da transação, e arquivos de dados em `dataDir`. Um processo com os mesmos privilégios do usuário ainda pode explorar TOCTOU nesses pontos. Isso é mitigado por verificação de hash depois da cópia e da promoção, mas **não eliminado**.
+- **Janela entre hash e execução do helper** (risco residual aceito; ver "Riscos residuais aceitos"): um processo do mesmo usuário com escrita na pasta de instalação (instalação por usuário) pode trocar o executável entre a conferência e a execução. O mesmo vale para o próprio `Maestro.exe`.
+- Não há `fsync` de diretório pelo Node; a durabilidade do rename do journal depende do NTFS.
+- Volumes montados em pasta e unidades `subst` são recusados, porque o caminho final diverge. É falha fechada, não bypass.
+- Nenhum Job Object foi implementado. O executor continua recusando execução no Windows.
+
+## 2. Transações
+
+`ArtifactTransaction` em `main/security.js`; testes em `test/transaction.test.js`, agora rodando com o **helper real** no Windows.
+- Fases `prepared → validated → old-moved → promoted → verified`, journal com `fsync` e checksum, rollback idempotente, versão anterior retida em `quarantine/rollback/`. Testadas falha em processo e interrupção real do processo (`process.exit`) em cada fase.
+- **Corrigido:** a importação não chama mais `recover()`. A recuperação roda uma vez, na inicialização (`store.recoverTransactions()`).
+- **Corrigido:** o lock registra PID e token. `recover()` recusa quando o lock pertence a uma promoção ativa neste processo ou a outro processo vivo. Importação e restauração recusam quando há transação pendente ou em andamento.
+- Sem operações de arquivo verificadas (helper ausente ou adulterado), promoção e recuperação ficam bloqueadas no Windows (testado).
+
+## 3. IPC
+
+- 40 canais, cada um com schema estrito (aridade, tipos, objetos com chaves exatas, limites, padrões, enumerações) e permissão `networkConsent` nos canais de rede. Canal sem schema é recusado. Sandbox, `contextIsolation`, `nodeIntegration: false` e CSP verificados por teste.
+- **Corrigido:** rejeições de origem, schema ou permissão retornam antes de gravar em disco: não registram erro e não criam backup. Só entram na auditoria, limitadas a 10 por minuto, mais um resumo. Erros de operações válidas usam `recordError` **sem backup**, então chamadas inválidas não consomem quota.
+- Novo canal `retention-review`, sem argumentos. Os candidatos são calculados no processo principal e a exclusão só ocorre após confirmação em diálogo nativo do sistema.
+
+## 4. Processos
+
+- Contenção de descendentes obrigatória: grupo de processos no POSIX. No Windows, o executor é recusado antes de criar processo.
+- **Corrigido:** o provedor de contenção só pode pedir `detached` booleano. `shell`, `env`, `cwd` e `stdio` não podem ser sobrescritos, e opções desconhecidas são recusadas.
+
+## 5. Recursos e retenção
+
+- Backups: quota por operação (100 MiB), quantidade (1000) e global em bytes (1 GiB).
+- **Corrigido:** quota da quarentena, incluindo cópias de rollback (512 MiB e 200 artefatos). Ao atingir, a operação é recusada e nada é apagado.
+- **Política aprovada:** manter os 20 backups mais recentes por skill (cópias de rollback incluídas) e os registros de auditoria dos últimos 30 dias. A prévia só lista. Exclusão só pelo botão "Revisar backups antigos" e após confirmação no diálogo nativo. Na exclusão, os candidatos são recalculados e só o que continua fora da política é excluído, via helper.
+- Itens sem metadados confiáveis ou que sejam links nunca são candidatos. Os 84 backups existentes **não foram tocados**; nenhuma exclusão foi executada nesta etapa.
+- `AuditLogger` agora é usado: grava decisões de importação e restauração, recuperação, exclusões de retenção e rejeições de IPC, em gravações serializadas.
+
+**Quarentena: política de limpeza (implementada nesta etapa).** Testes em `test/quarantine-retention.test.js`.
+- Toda importação ou restauração recusada depois da cópia, inclusive por falha da própria cópia, deixa o artefato marcado com `status.json` (`refused`, operação, skill, motivo e data). Nada é apagado.
+- Pastas vazias deixadas por promoções concluídas não ocupam espaço e não contam na quota de quantidade.
+- **Botão "Revisar backups antigos":** mantém os **20 artefatos recusados mais recentes**. São candidatos os recusados mais antigos, os artefatos sem status (existentes antes desta política, ordenados por data) e as pastas vazias concluídas.
+- **Quota cheia durante importação ou restauração:** o erro tem código `QUARANTINE_QUOTA`. O processo principal abre o mesmo diálogo nativo, oferecendo todos os recusados e concluídos. Só com "Excluir" confirmado ele exclui e repete a operação uma vez. Se você cancelar, nada muda e a operação falha como antes.
+- **Nunca são candidatos:** o artefato em análise neste processo; o artefato referenciado por transação pendente; e, enquanto houver journal ilegível ou lock sem journal, nenhum artefato da quarentena.
+- **Teste de 200 tentativas recusadas:**
+  - as 200 ficam marcadas e nenhuma é apagada;
+  - a 201ª recebe `QUARANTINE_QUOTA`;
+  - a prévia lista 180 candidatos e preserva os 20 mais recentes;
+  - sem confirmação, nada muda;
+  - com confirmação, 180 são excluídos via helper e a importação aprovada conclui.
+- Os artefatos existentes não foram tocados.
+
+## 6. Scanner e política
+
+- Estados `pending`, `approved`, `rejected`, `inconclusive`. Ausência, exceção, timeout ou resposta inválida nunca aprovam, e o veredito precisa estar vinculado ao SHA-256 do inventário.
+- **Corrigido:** no timeout, o scanner recebe `AbortSignal` abortado. Qualquer resposta depois disso é `inconclusive`.
+- **Corrigido:** restaurar backup monta o candidato completo na quarentena, passa pelo scanner e só então promove por transação. Sem aprovação, a pasta ativa não muda. Isso vale para restaurar pasta removida e para desfazer mudanças de modo; o botão "DESFAZER" fica indisponível até existir scanner aprovado.
+- **Corrigido:** `index.js` chamava `remember()` sem `await`; agora a rejeição é tratada e registrada.
+
+## 7. Electron (Fuses, ASAR, Authenticode)
+
+- **Electron 45.6.0** (etapa B). Fuses finais no binário empacotado, wire `010011011`:
+
+  | Índice | Fuse | Valor | Conferido por `verify-package.js` |
+  |---|---|---|---|
+  | 0 | `RunAsNode` | 0 | sim |
+  | 1 | `EnableCookieEncryption` | 1 | sim |
+  | 2 | `EnableNodeOptionsEnvironmentVariable` | 0 | sim |
+  | 3 | `EnableNodeCliInspectArguments` | 0 | sim |
+  | 4 | `EnableEmbeddedAsarIntegrityValidation` | 1 | sim |
+  | 5 | `OnlyLoadAppFromAsar` | 1 | sim |
+  | 6 | `LoadBrowserProcessSpecificV8Snapshot` | 0 (padrão) | não |
+  | 7 | `GrantFileProtocolExtraPrivileges` | 1 (padrão, mantido por decisão) | não |
+  | 8 | `WasmTrapHandlers` (novo depois da 39) | 1 (padrão, mantido por decisão) | **sim (etapa B)** |
+
+  Os padrões dos fuses exigidos não mudaram com o upgrade; nada precisou ser reaplicado. O `@electron/fuses` 1.8.0 (não atualizado, por decisão) não conhece o índice 8: o build não o altera, e o `verify-package.js` o confere explicitamente.
+- **Teste via `file://` (etapa B):** `node scripts/file-protocol-check.js <win-unpacked>`.
+  - O harness roda o Electron 45.6.0 de `node_modules`. Ele chama `app.setPath('appData', pastaTemporária)` **antes** de carregar o `main/index.js` de dentro do `app.asar` empacotado. Nenhum código de produção foi alterado.
+  - Motivo: no Windows, o Electron resolve `appData` pela pasta conhecida do sistema e **ignora a variável `APPDATA`** (verificado); trocar `USERPROFILE` faz o Electron encerrar na inicialização. O harness também cria na pasta temporária um `configuracoes.json` com uma pasta de skills sintética, para não ler `~/.claude/skills`.
+  - **Resultado:** a página carregou de `file:///…/app.asar/renderer/index.html`; `window.maestro` foi exposto pelo preload; o título "Suas skills" apareceu e a lista foi renderizada pelo IPC (a skill sintética mais 4 entradas do catálogo embutido, marcadas "Não encontrada"); **0 mensagens de console**; nenhum `preload-error`, `did-fail-load` ou `render-process-gone`.
+  - Os dados foram gravados só na pasta temporária. O snapshot de `%APPDATA%\Maestro` (caminho, tamanho e data) e a lista de pastas em `%APPDATA%` ficaram idênticos. O script recusa rodar com o Maestro aberto.
+  - **Limite:** o harness não executa o `Maestro.exe`. Os fuses e a integridade do ASAR são conferidos no binário pelo `verify-package.js`, e não em execução. Pelo mesmo motivo, `app.isPackaged` é falso e a versão mostrada no rodapé é a do Electron.
+- **Build de verificação sem assinatura (etapa B)**, fora de `dist/`: wire `010011011`, ASAR com as mesmas 17 bibliotecas, helper com o hash de produção (`adcb61e9…4814`) respondendo `unknown-operation` a `hold`; com o helper de teste no lugar, o pacote é reprovado. `dist/` ficou idêntico.
+- **Etapas anteriores:** build de verificação sem assinatura, no scratchpad e fora de `dist/`: wire `01001101` (Electron 39); o helper fica em `app.asar.unpacked` com hash igual ao manifesto; exigindo assinatura, app e helper são reprovados (`NotSigned`). O snapshot do repositório (incluindo `dist/`) ficou idêntico. O app não foi executado.
+- `build-signed.js` verifica, depois do build, fuses, ASAR, helper (hash e ausência de operações de teste) e assinatura do app, do helper e do instalador.
+
+**Política de assinatura e distribuição (decisão de 2026-12-03: sem assinatura digital por enquanto):**
+- **Releases públicas permanecem bloqueadas até haver certificado Authenticode válido**, com evidência de assinatura `Valid` no app, no helper e no instalador. O bloqueio é técnico: `npm run dist` começa por `require-signing.js`, que recusa sem certificado e publicador; `build.win.forceCodeSigning` é `true`; e `build-signed.js` reprova qualquer artefato sem assinatura `Valid`.
+- **Builds locais são sem assinatura e não devem ser distribuídos.** Servem só para verificação (fuses, ASAR, helper), são gerados fora de `dist/` e não são publicados nem anexados a releases. Sem assinatura, quem recebe não consegue verificar a origem do binário, e o SmartScreen e o `electron-updater` não têm como validar o publicador.
+- Nenhum release, publicação ou push foi feito nesta fase.
+
+## Fase de upgrade do Electron (etapa B: feita na branch local `p0-electron-45`)
+
+**Concluída na branch local.** `electron` 39.8.10 → 45.6.0 (`latest` do npm). No `package.json`, só a linha do `electron` mudou. O lockfile mudou apenas na árvore do Electron: `@electron/get` 2.0.3 → 5.1.0, `@types/node` 22 → 24, `undici-types`, `@electron-internal/extract-zip` no lugar do `extract-zip`, e reorganização do `semver` (o `semver` empacotado continua 7.7.4). O Electron 45 não tem mais `postinstall`: o binário foi baixado por `node_modules/electron/install.js`, com o SHA-256 conferido contra o `checksums.json` do próprio pacote (checksums remotos desligados). Escopo original, mantido para referência:
+1. **Upgrade para a linha 45** do Electron. Muda o lockfile e também resolve o `extract-zip`. Requer revisar breaking changes das versões 40 a 45.
+2. **Teste de carregamento via `file://`:** confirmar que a interface carrega e opera com `loadFile`, sandbox, `contextIsolation` e a CSP atual. Reavaliar ali `GrantFileProtocolExtraPrivileges`, que hoje está ligado.
+3. **Verificação de Fuses:** build de verificação fora de `dist/` e `verify-package.js` exigindo o wire atual (`RunAsNode=0`, `EnableCookieEncryption=1`, `NODE_OPTIONS=0`, `inspect=0`, integridade de ASAR = 1, ASAR-only = 1), com o helper empacotado e o hash conferido.
+4. Rodar a suíte completa, o lint, o `npm audit` antes e depois, e a `spec-security-review`.
+
+## Riscos residuais aceitos (decisão de 2026-12-03)
+
+Resumo dos riscos aceitos no fechamento da P0:
+
+| # | Risco | Origem | Por que é aceito |
+|---|---|---|---|
+| a | Intervalo entre a checagem do hash do helper e a execução | Etapa A | Exige processo do mesmo usuário com escrita na pasta de instalação, que já pode trocar o próprio `Maestro.exe` (detalhes abaixo) |
+| b | `mode()` grava o `SKILL.md` pelo caminho | Etapa A | Nome fixo, conteúdo da própria skill, backup antes; exige escrita na pasta de skills (detalhes abaixo) |
+| c | Binário nativo pré-compilado do `@electron-internal/extract-zip` (`.node` para 9 plataformas, não auditável pelo fonte) | Revisão da etapa B | Pacote oficial do projeto Electron, do registro npm com integridade sha512, sem script de instalação; só extrai o zip do Electron em desenvolvimento, não entra no app |
+| d | Download do Electron na primeira execução, quando `node_modules/electron/dist` está ausente (por exemplo, depois de `npm ci`) | Revisão da etapa B | Só em desenvolvimento; o zip é conferido contra o `checksums.json` do pacote (a menos que `electron_use_remote_checksums` esteja definida) |
+| e | O teste via `file://` não vigia `%LOCALAPPDATA%` (só `%APPDATA%\Maestro` e a lista de pastas de `%APPDATA%`) | Revisão da etapa B | O app grava os dados em `userData`, isolado pelo harness; o teste é de carregamento, não de auditoria completa do sistema de arquivos |
+| f | `tar` (alto) e cadeia `minimatch` (6 moderados) no `npm audit` | Ferramentas de build | Só no build, nenhum no ASAR entregue; `tar` fica fora do caminho executado (`npmRebuild: false`); corrigir `minimatch` exigiria downgrade major do `electron-builder` |
+
+Os dois pontos abaixo (a e b) foram aceitos como risco residual. O código deles **não foi alterado** nesta etapa. Nos dois casos, explorar a falha exige um processo rodando **como o mesmo usuário** e com escrita no local afetado. Esse processo já consegue causar o mesmo dano diretamente, sem passar pelo Maestro: nenhuma fronteira de privilégio é cruzada.
+
+**(a) Janela entre a checagem do hash do helper e a execução** (`main/win-fs.js`: confere o SHA-256 e depois chama `spawnSync` pelo caminho).
+- **Cenário:** um processo do mesmo usuário troca `maestro-fs-helper.exe` entre a conferência e a execução.
+- **Por que é aceito:** para trocar o executável, é preciso ter escrita na pasta de instalação. O instalador atual é por usuário (`nsis.perMachine: false`, em `%LOCALAPPDATA%\Programs` por padrão), então essa pasta é gravável pelo próprio usuário. Mas quem tem essa escrita também pode trocar o próprio `Maestro.exe` ou os demais binários do app, então o hash do helper não é a última linha de defesa. A checagem continua útil contra adulteração persistente, corrupção e troca fora da janela: helper adulterado bloqueia as mutações (testado).
+- **Fechar a janela exigiria** executar a partir de um handle travado contra escrita, o que muda o modelo de execução. Fica para quando houver certificado: a assinatura Authenticode do helper permite que o Windows valide o binário no carregamento.
+
+**(b) Gravação de `mode()` pelo caminho do `SKILL.md`** (`main/store.js`: `fs.writeFileSync(active, …)`).
+- **Cenário:** entre a resolução da pasta da skill e a gravação, um processo do mesmo usuário troca a pasta (ou um ancestral) por junction ou link. A gravação seguiria o link.
+- **Por que é aceito:** o nome do arquivo é fixo (`SKILL.md`), e o conteúdo gravado é o da própria skill, com apenas a linha `disable-model-invocation` adicionada ou removida e o YAML validado antes. O atacante não controla o conteúdo nem pode escolher o nome do arquivo, e para montar a troca ele já precisa de escrita na pasta de skills do usuário, onde pode editar qualquer `SKILL.md` diretamente. Antes da gravação é feito backup do arquivo original. O rename `SKILL.md ⇄ .disabled` continua passando pelo helper, que não segue reparse points.
+- **Fechar o ponto exigiria** uma operação de escrita no helper (gravar pelo handle da cadeia travada). Ela não faz parte desta etapa.
+
+Os dois pontos voltam a ser avaliados se o Maestro passar a rodar com privilégio diferente do usuário, ou se as pastas de skills ou de instalação puderem ser graváveis por outros usuários.
+
+## Asserções alteradas e aceitas (decisão de 2026-12-03)
+
+As quatro mudanças abaixo foram aceitas. Nenhuma outra asserção deve ser alterada sem nova decisão.
+
+| # | Teste | Antes | Agora | Motivo |
+|---|---|---|---|---|
+| 1 | `test/store.test.js:21-24` (desfazer mudança de modo) | restaurava sem análise e conferia o conteúdo original | sem scanner aprovado, é recusado e o arquivo continua alterado; com veredito aprovado, volta ao original | decisão: restaurar backup passa pelo scanner antes de reativar |
+| 2 | `test/store.test.js:35-38` (restaurar pasta removida) | restaurava sem análise e conferia que o `SKILL.md` voltou | sem scanner, é recusado e a pasta não volta; com veredito aprovado, o `SKILL.md` volta | mesma decisão |
+| 3 | `test/scanner-policy.test.js:48-64` (importação com scanner aprovado) | no Windows, exigia recusa por falta de handle nativo | sem helper, recusa (linha 60); com helper verificado, importa e confere o conteúdo (linhas 63-64) | decisão: helper nativo (opção A) habilita mutações verificadas no Windows |
+| 4 | `test/transaction.test.js:33-42` (bloqueio no Windows) | o padrão no Windows bloqueava | bloqueia quando o helper está ausente ou não verificado (linhas 35 e 39-41) | mesma decisão: o padrão no Windows passa a ser o helper |
+
+**Ajuste posterior que não altera asserções:** o teste "timeout, cancelamento e saída normal encerram a árvore inteira" (`test/executor-containment.test.js`) falhou uma vez sob carga. A causa era uma corrida no próprio teste: um timer fixo de 10 ms disparava o cancelamento antes do spawn, enquanto o executor ainda calculava o SHA-256. O executor se comportou corretamente (cancelou sem criar processo), e isso foi reproduzido de forma determinística. O cancelamento agora é disparado logo depois do spawn simulado. Todas as asserções foram mantidas e o caso "cancelamento antes do spawn" ganhou um teste próprio (3 asserções novas). Verificado com 20 execuções isoladas e 3 suítes completas, sem falhas.
+
+**Etapa B (sem redução de asserções):** em `test/package-verification.test.js`, o wire padrão dos pacotes sintéticos passou de `01001100` para o wire real do Electron 45, `010011011`. O teste de fuses inseguros agora também cobra `WasmTrapHandlers`, e há uma asserção nova: o índice 8 desligado reprova o pacote.
+
+**Etapa A (sem alteração de asserções):** o teste "cadeia travada: ancestrais não podem ser renomeados enquanto o helper opera" dependia de `hold` no binário de produção. Ele mantém **todas** as asserções e agora roda sobre o build de teste do helper, compilado pelo próprio teste numa pasta temporária. Foram adicionados dois testes: produção recusa `hold` e o build de teste não pode ir para `native/` (`test/win-fs-helper.test.js`); um pacote com o build de teste é reprovado e um com o binário de produção passa (`test/package-verification.test.js`). Total: 93 → 95 testes.
+
+## Vulnerabilidades do `npm audit` (2026-12-03)
+
+Classificação feita sobre o **ASAR real** do build de verificação. O ASAR entregue contém só: `argparse`, `builder-util-runtime`, `debug`, `electron-updater`, `fs-extra`, `graceful-fs`, `js-yaml`, `jsonfile`, `lazy-val`, `lodash.escaperegexp`, `lodash.isequal`, `ms`, `sax`, `semver`, `tiny-typed-emitter`, `universalify` e `yaml`. Nenhum deles tem achado.
+
+| Severidade | Pacote | Entregue? | Origem | Correção possível |
+|---|---|---|---|---|
+| ~~Alta~~ | `electron@39.8.10` (12 advisories) | **Sim**: runtime embutido no `Maestro.exe` | direta | **corrigido na etapa B: 45.6.0** |
+| ~~Crítica~~ | `cross-spawn@7.0.6` (injeção ao executar `.cmd`/`.bat` no Windows) | Não, só build | `electron-builder` → `builder-util` | **corrigido: 7.1.2** |
+| Alta | `tar@7.5.24` (antes 7.5.23) | Não, só build | `electron-builder` → `@electron/rebuild` → `node-gyp` | atualizado para 7.5.24; continua alto (a maioria dos advisories exige `tar` 8, fora da faixa). Fora do caminho executado (`npmRebuild: false`) |
+| ~~Alta~~ | `extract-zip@2.0.1` (travessia por symlink) | Não, só na instalação do Electron | `electron` (postinstall) | **saiu na etapa B** (substituído por `@electron-internal/extract-zip`) |
+| Moderada | `minimatch@3.1.5, 5.1.9, 9.0.9, 10.2.6` | Não, só build | `electron-builder` / `@electron/asar` | só com `electron-builder@25.1.0` (downgrade major) |
+| Moderada | `electron-builder@26.18.1`, `app-builder-lib`, `dmg-builder`, `electron-builder-squirrel-windows`, `@electron/universal` | Não, só build | cadeia de `minimatch` | só com `electron-builder@25.1.0` (downgrade major) |
+
+**Corrigido sem mudar versões** (lockfile intacto):
+- `build.npmRebuild: false`. O app não tem módulo nativo em produção (`electron-updater` e `yaml`), então `@electron/rebuild`, `node-gyp` e `tar` saem do caminho executado no build.
+- `require-signing.js` valida `MAESTRO_PUBLISHER_NAME`: só letras, números, espaço e `. , ' ( ) -`, entre 2 e 128 caracteres. Isso bloqueia metacaracteres do `cmd` (defesa em profundidade para o `cross-spawn`). No build, o `electron-builder` chama `npm` (um `.cmd`) apenas com argumentos internos fixos; nenhuma entrada não confiável chega ao `cross-spawn` (verificado no código).
+- `extract-zip` só roda na instalação do Electron, sobre o zip oficial cuja soma SHA-256 é conferida pelo `@electron/get`. Risco residual se as dependências forem reinstaladas.
+
+**Aplicado com aprovação (2026-12-03): `npm audit fix --ignore-scripts`, sem `--force`.** O lockfile mudou exatamente na lista aprovada (13 alterações, nenhuma fora dela):
+- `tar` 7.5.23 → 7.5.24;
+- `cross-spawn` 7.0.6 → 7.1.2;
+- `electron-builder`, `app-builder-lib`, `dmg-builder`, `electron-builder-squirrel-windows` e `electron-publish` 26.18.0 → 26.18.1;
+- `builder-util` 26.16.0 → 26.18.1;
+- `brace-expansion` 5.0.13 → 5.1.2;
+- mais 4 cópias aninhadas de `builder-util-runtime@9.7.1`.
+
+O que ficou intacto e o que foi verificado:
+- `package.json` e Electron (39.8.10) intactos.
+- O `builder-util-runtime` que vai no app continua em 9.7.0.
+- Todos os pacotes alterados vêm de `registry.npmjs.org`, com integridade sha512, são `dev` e **não têm script de instalação**. Nenhum script de instalação rodou (`--ignore-scripts`).
+- **Build de verificação** com `electron-builder` 26.18.1, fora de `dist/`: wire `01001101`, ASAR com as mesmas 17 bibliotecas, helper com hash conferido, repositório e `dist/` inalterados.
+
+**`npm audit` antes e depois:**
+
+| | Crítica | Alta | Moderada | Total |
+|---|---|---|---|---|
+| Antes | 1 | 3 | 6 | 10 |
+| Depois | 0 | 3 | 6 | 9 |
+
+**Etapa B (upgrade do Electron):**
+
+| | Crítica | Alta | Moderada | Total |
+|---|---|---|---|---|
+| Antes | 0 | 3 | 6 | 9 |
+| Depois | 0 | 1 | 6 | 7 |
+
+Saíram o `electron` (12 advisories altos, o único achado que ia no app entregue) e o `extract-zip`, que foi substituído por `@electron-internal/extract-zip`. Restam só achados de build, nenhum no ASAR entregue: o `tar` (alto, fora do caminho executado com `npmRebuild: false`) e 6 moderados da cadeia `minimatch` / `electron-builder`.
+
+Na etapa anterior, os 9 restantes eram o `electron` (entregue; fase própria), o `extract-zip` (só na instalação do Electron), o `tar` (só build, fora do caminho executado) e 6 moderados da cadeia `minimatch` do `electron-builder`, que só seriam corrigidos com downgrade major para a 25.1.0 (não recomendado).
+
+`npm audit fix --force` continua **não recomendado**: 42 alterações, 138 adições e 111 remoções, com downgrade do `electron-builder`.
+
+## Achados da revisão de segurança (spec-security-review, 2026-12-03)
+
+**Revisão da etapa B (Electron 45):** nenhum achado crítico, alto ou médio. Três baixos, aceitos como risco residual (c, d e e na tabela de riscos aceitos). Informativos: `scripts/file-protocol-check.js` carrega com `require()` um caminho vindo de variável de ambiente (ferramenta de desenvolvimento, fora do ASAR), repassa o ambiente ao Electron e deixa a pasta temporária em caso de falha; `verify-package.js` não confere os índices 6 e 7 dos fuses; `package.json` usa `^45.6.0` (o lockfile fixa a versão). O falso positivo dos marcadores de teste (`threshold` contém `hold`) foi **corrigido** no fechamento.
+
+**Revisão da atualização das ferramentas de build:** nenhum achado novo. A origem, a integridade, a ausência de script de instalação e a ausência no ASAR entregue foram verificadas para cada pacote alterado. Fuses e ASAR não regrediram. O ajuste do teste do executor não reduziu cobertura (27 asserções, antes 24).
+
+**Revisão da etapa de quarentena e build:** nenhum achado crítico ou alto novo.
+- **Exclusão de dados do usuário:** há um único caminho (`store.js:399`), alcançado só por `index.js:116` depois da confirmação no diálogo nativo. O renderer não envia caminhos nem opções.
+- **Baixa:** pequena janela entre o `mkdtemp` e o registro "em análise". Uma prévia concorrente pode listar um artefato recém-criado como pasta vazia, mas a exclusão recalcula a lista e o exclui. Só causaria falha da importação, e apenas com confirmação explícita.
+- **Baixa:** `status.json` é lido sem limite de tamanho, e o nome da skill no rótulo do diálogo não tem limite (exige adulteração local pelo mesmo usuário).
+- **Baixa:** chamadas repetidas de restauração com a quota cheia reabrem o diálogo de confirmação (o padrão é Cancelar). É incômodo, não exclusão.
+- **Informativo:** a allowlist do publicador aceita `( )`. Não há caminho conhecido desse valor até um `.cmd`.
+
+**Corrigidos nesta etapa:** backups gerados por chamadas inválidas; recuperação a cada importação, que removia o lock de promoção ativa; restauração sem scanner; provedor de contenção religando `shell` e herdando o ambiente; quarentena e rollback sem quota; timeout que não cancelava o scanner; `remember()` sem `await`; `AuditLogger` sem uso.
+
+**Abertos:**
+- ~~**Alta:** Electron fora de suporte.~~ **Corrigido** na etapa B (45.6.0), na branch local `p0-electron-45`; vale quando a branch for integrada.
+- **Média (build):** `tar` (alta, só build e fora do caminho executado) e a cadeia `minimatch` (6 moderadas, só build). O `extract-zip` saiu com o Electron 45; o `cross-spawn` foi corrigido antes.
+- **Baixa (etapa B):** o teste via `file://` não executa o `Maestro.exe` empacotado (ver seção 7); fuses e integridade do ASAR são conferidos estaticamente.
+- **Baixa (etapa B):** o `@electron/fuses` 1.8.0 não conhece o `WasmTrapHandlers`. O build não o configura, e o fuse fica no padrão do Electron (ligado), conferido pelo `verify-package.js`.
+- ~~**Média:** a quarentena acumula artefatos recusados sem caminho de limpeza.~~ **Corrigido** nesta etapa (política de limpeza confirmada; teste de 200 tentativas).
+- ~~**Baixa:** janela entre conferir o hash do helper e executá-lo.~~ **Risco residual aceito** (etapa A; justificativa em "Riscos residuais aceitos").
+- ~~**Baixa:** a operação de teste `hold` está no binário de produção.~~ **Corrigido** na etapa A: só existe no build de teste, e `verify-package.js` reprova o pacote que a contenha.
+- ~~**Baixa:** `mode()` ainda grava `SKILL.md` por caminho.~~ **Risco residual aceito** (etapa A; justificativa em "Riscos residuais aceitos").
+- **Baixa (novo):** `build-helper.js` resolve o `csc` a partir de `SystemRoot` do ambiente de build.
+- **Baixa (novo):** PID reutilizado por outro processo pode bloquear a recuperação (falha fechada).
+- **Baixa:** a quota da auditoria pode ser esgotada por rejeições contínuas por cerca de 50 dias; a partir daí, a auditoria para de gravar.
+
+## Status final
+
+**P0 fechada para desenvolvimento**, com os riscos aceitos registrados acima. Etapas A e B, revisões e correções da auditoria estão num commit local na branch `p0-electron-45` (sem push).
+
+Condições que continuam valendo:
+1. **Releases públicas bloqueadas até haver certificado Authenticode válido**, com assinatura `Valid` no app, no helper e no instalador. Builds locais são sem assinatura e não devem ser distribuídos (seção 7).
+2. **Hashes de `origens-skills.json`:** quando a atualização de skills voltar, os valores `sha256`/`baseline` gravados precisam ser recalculados com o hash atual do inventário (caminho, tamanho e conteúdo delimitados).
+3. Integrar a branch `p0-electron-45` ao `main` depende de decisão própria.

@@ -9,7 +9,7 @@
     "lint": "node scripts/lint.js",
     "test": "node --test",
     "icon": "node scripts/generate-icon.js",
-    "dist": "node scripts/prepare-build.js && npm run icon && electron-builder --win nsis",
+    "dist": "node scripts/require-signing.js && node scripts/build-helper.js && node scripts/prepare-build.js && npm run icon && node scripts/build-signed.js",
     "release": "node scripts/publish-release.js"
   },
   "dependencies": {
@@ -18,12 +18,22 @@
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
-    "electron": "^39.0.0",
+    "electron": "^45.6.0",
     "electron-builder": "^26.0.12"
   },
   "build": {
     "appId": "br.com.maestro.skills",
     "productName": "Maestro",
+    "asar": true,
+    "npmRebuild": false,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "directories": {
       "output": "dist"
     },
@@ -33,16 +43,23 @@
       "renderer/**/*",
       "dados/**/*",
       "assets/**/*",
+      "native/fs-helper.json",
+      "native/bin/maestro-fs-helper.exe",
       "NOVIDADES.md",
       "package.json",
       "node_modules/yaml/**/*"
+    ],
+    "asarUnpack": [
+      "native/bin/**"
     ],
     "extraMetadata": {
       "main": "main/index.js"
     },
     "win": {
       "target": "nsis",
-      "icon": "assets/maestro.ico"
+      "icon": "assets/maestro.ico",
+      "forceCodeSigning": true,
+      "verifyUpdateCodeSignature": true
     },
     "nsis": {
       "artifactName": "Maestro-Setup-${version}.exe",

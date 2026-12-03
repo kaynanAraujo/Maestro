@@ -62,3 +62,27 @@ test('observador espera cópia lenta antes de registrar a skill', async t => {
   assert.equal(changes.filter(n => n.type === 'new').length, 1);
   assert.ok(store.scan().some(s => s.name === 'lenta'));
 });
+
+test('monitor: checagem periódica não lança exceção quando a pasta de skills não existe', t => {
+  const { root, store } = setup(t);
+  fs.renameSync(root, root + '-ausente');
+  assert.doesNotThrow(() => new SkillMonitor(store, () => {}).check());
+});
+
+test('quota de backups cheia não derruba a lista; histórico, estado e catálogo automático não geram backup', t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-quota-')); t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, 'skills'), data = path.join(tmp, 'data'); fs.mkdirSync(root);
+  const store = new Store(data, seed, { limits: { backupCount: 6 } }); store.setPath(root);
+  skill(root, 'a'); store.scan();
+  const count = () => fs.readdirSync(path.join(data, '_backups')).length;
+  store.mode('a', 'Só manual'); const before = count(); store.mode('a', 'Automática');
+  assert.equal(count() - before, 1, 'troca de modo faz backup só do SKILL.md');
+  // Enche a quota com trocas de modo (backup do SKILL.md continua obrigatório).
+  for (let i = 0; i < 20 && count() < 6; i++) store.mode('a', i % 2 ? 'Automática' : 'Só manual');
+  assert.equal(count(), 6);
+  assert.throws(() => store.mode('a', store.scan().find(s => s.name === 'a').mode === 'Automática' ? 'Só manual' : 'Automática'), /Quota de backups/);
+  skill(root, 'b');
+  const rows = store.scan();
+  assert.deepEqual(rows.filter(s => s.mode).map(s => s.name).sort(), ['a', 'b'], 'lista continua completa com a quota cheia');
+  assert.equal(rows.some(s => s.ignored), false);
+});

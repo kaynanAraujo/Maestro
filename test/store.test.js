@@ -5,8 +5,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { Store } = require('../main/store');
 const seed = path.join(__dirname, '..', 'dados', 'catalogo.json');
+// Scanner sintético aprovado, vinculado ao hash do inventário (nenhum fornecedor externo).
+const approved = { scan: async (_a, inv) => ({ status: 'approved', findings: [], sha256: inv.sha256 }) };
 function setup(t) { const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-')); t.after(() => fs.rmSync(tmp, { recursive: true, force: true })); const root = path.join(tmp, 'skills'); fs.mkdirSync(root); const store = new Store(path.join(tmp, 'data'), seed); store.setPath(root); return { tmp, root, store }; }
-test('modos, desfazer, perfis, importação, remoção e restauração', t => {
+test('modos, desfazer, perfis, importação bloqueada, remoção e restauração', async t => {
   const { tmp, root, store } = setup(t);
   store.add('teste', 'Descrição de teste', 'Corpo da skill');
   const file = path.join(root, 'teste', 'SKILL.md');
@@ -15,7 +17,10 @@ test('modos, desfazer, perfis, importação, remoção e restauração', t => {
   store.saveProfile('Padrão');
   const first = store.mode('teste', 'Só manual');
   assert.match(fs.readFileSync(file, 'utf8'), /disable-model-invocation: true/);
-  store.restore(first.backupId);
+  // Restaurar reativa conteúdo: sem scanner aprovado é bloqueado e nada muda; com veredito aprovado, restaura.
+  await assert.rejects(store.restore(first.backupId), /Análise incompleta/);
+  assert.match(fs.readFileSync(file, 'utf8'), /disable-model-invocation: true/);
+  await store.restore(first.backupId, { scanner: approved });
   assert.equal(fs.readFileSync(file, 'utf8'), original);
   store.mode('teste', 'Desligada');
   assert.ok(fs.existsSync(file + '.disabled'));
@@ -23,13 +28,14 @@ test('modos, desfazer, perfis, importação, remoção e restauração', t => {
   store.applyProfile('Padrão');
   assert.ok(fs.existsSync(file));
   const importSource = path.join(tmp, 'origem'); fs.mkdirSync(importSource); fs.writeFileSync(path.join(importSource, 'SKILL.md'), original);
-  store.import('importada', importSource);
-  assert.ok(store.scan().some(s => s.name === 'importada'));
-  store.remove('importada');
+  await assert.rejects(store.import('importada', importSource), /Análise incompleta/);
   assert.ok(!fs.existsSync(path.join(root, 'importada')));
-  const entry = store.history().find(h => h.skill === 'importada' && h.action === 'Skill removida');
-  store.restore(entry.backupId);
-  assert.ok(fs.existsSync(path.join(root, 'importada', 'SKILL.md')));
+  store.remove('teste');
+  const entry = store.history().find(h => h.skill === 'teste' && h.action === 'Skill removida');
+  await assert.rejects(store.restore(entry.backupId), /Análise incompleta/);
+  assert.ok(!fs.existsSync(path.join(root, 'teste')), 'pasta removida não volta sem análise aprovada');
+  await store.restore(entry.backupId, { scanner: approved });
+  assert.ok(fs.existsSync(path.join(root, 'teste', 'SKILL.md')));
   store.deleteProfile('Padrão');
 });
 test('watcher detecta skill instalada por fora', async t => {
