@@ -5,7 +5,7 @@ Este arquivo é lido automaticamente em toda sessão. O estado atual da seguran�
 ## Roadmap (ordem obrigatória)
 
 1. Auditoria inicial — concluída. Use o relatório existente; não refaça.
-2. Security Foundation (P0) — em andamento. Estado em `SECURITY-P0.md`.
+2. Security Foundation (P0) e estabilização P0.1 — concluídas para desenvolvimento. Distribuição bloqueada até assinatura Authenticode válida. Estado em `SECURITY-P0.md`.
 3. Discovery Engine
 4. Varredura completa do computador
 5. Descoberta de agentes e plugins
@@ -41,7 +41,7 @@ Trabalhe só na fase indicada no pedido. Ao terminar, pare e pergunte se pode se
 - Não diga que TOCTOU foi eliminado, nem que uma transação é segura no Windows, sem evidência nativa.
 - Se algo exigir módulo nativo ou dependência nova, pare e pergunte.
 
-## Fase P0 — pendências
+## Fase P0 — histórico das pendências tratadas
 
 1. Windows: handles reais, junctions/reparse points, hardlinks e TOCTOU em cópia, movimentação, exclusão e promoção. Documente o que não pode ser garantido.
 2. Transações: staging, journal durável, promoção atômica, recovery e rollback. Teste falhas em cada fase. No Windows, sem promoção sem primitivo nativo confiável.

@@ -1,5 +1,13 @@
 # P0 Security Foundation — estado atual
 
+## P0.1 — estabilização antes do Discovery Engine
+
+- A interface informa antes da ação que importação, instalação, atualização e restauração de Skills estão bloqueadas sem scanner aprovado. Os controles correspondentes ficam indisponíveis; criação local e gerenciamento de modos permanecem disponíveis.
+- A aplicação de perfis prepara backups de todos os arquivos afetados antes da primeira mudança, registra um journal sincronizado e restaura os originais se uma etapa falhar. Um journal pendente é recuperado na abertura; backup inválido, estado ambíguo ou conteúdo alterado externamente bloqueia a recuperação e preserva o journal para análise manual. A escrita por caminho mantém o risco residual aceito para `mode()`.
+- Registros novos de `origens-skills.json` usam `hashVersion: 2` (inventário delimitado por caminho, tamanho e conteúdo). Registros sem versão são identificados como versão 1 em memória; **nenhuma linha de base antiga é recalculada automaticamente**. Antes de reativar atualizações, comparar com a referência de origem confiável e migrar com backup, sem tomar o conteúdo local atual como baseline.
+- A P0 e a P0.1 fecham a base de segurança **para desenvolvimento**. Prontidão para distribuição continua bloqueada até certificado Authenticode válido e verificação do aplicativo, helper e instalador assinados.
+- Verificação P0.1: `npm test` — 103 aprovados, 0 falhas; `npm run lint` — 24 arquivos JavaScript; `npm audit` — 7 achados (1 alto em `tar`, 6 moderados na cadeia `minimatch`/`electron-builder`), todos na árvore de build. Nenhuma dependência foi instalada ou alterada.
+
 Atualizado em 2026-12-03. **Status: P0 fechada para desenvolvimento, com riscos aceitos registrados** (seção "Riscos residuais aceitos"). Commit local na branch `p0-electron-45`, sem push. **Releases públicas continuam bloqueadas até haver certificado Authenticode válido.** Ver "Status final" no fim deste documento.
 
 Instalação via `npx` e atualização via `git clone` foram removidas do código de produção. Instalação e atualização de Skills continuam bloqueadas. Importação e restauração exigem veredito `approved` de um scanner. Como não há scanner aprovado (o adaptador padrão responde `inconclusive`), as duas operações ficam bloqueadas na prática. A rede começa desligada e exige opt-in.

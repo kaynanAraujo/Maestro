@@ -20,6 +20,14 @@ test('origem exige commit imutável e registra SHA-256 local', async t => {
   await updates.remember('demo', 'https://github.com/example/repo', 'a'.repeat(40));
   assert.equal(updates.source('demo').commit, 'a'.repeat(40));
   assert.match(updates.source('demo').sha256, /^[a-f0-9]{64}$/);
+  assert.equal(updates.source('demo').hashVersion, 2);
+});
+test('origem antiga é identificada sem recalcular ou gravar baseline', t => {
+  const { updates, store } = setup(t);
+  const legacy = { demo: { url: 'https://github.com/example/repo', commit: 'a'.repeat(40), sha256: 'b'.repeat(64), baseline: 'b'.repeat(64) } };
+  fs.writeFileSync(updates.file, JSON.stringify(legacy));
+  assert.equal(updates.source('demo').hashVersion, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(updates.file, 'utf8')), legacy);
 });
 test('falha e consentimento de rede não alteram a Skill', async t => {
   const { store, updates, file } = setup(t);

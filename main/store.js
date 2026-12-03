@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const YAML = require('yaml');
 const { commandFor } = require('./commands');
 const { CATEGORIES, enrichEntry } = require('./catalog');
@@ -22,6 +23,7 @@ class Store {
     this.limits = Object.freeze({ ...LIMITS, ...limits });
     this.catalogFile = path.join(this.dataDir, 'catalogo.json');
     this.profileFile = path.join(this.dataDir, 'perfis.json');
+    this.profileJournal = path.join(this.dataDir, 'perfil-transacao.json');
     this.historyFile = path.join(this.dataDir, 'historico.json');
     this.configFile = path.join(this.dataDir, 'configuracoes.json');
     this.stateFile = path.join(this.dataDir, 'estado.json');
@@ -40,6 +42,7 @@ class Store {
     this.lastPresent = null;
     this.watcher = null;
     this.audit = new AuditLogger(this.dataDir, { maxRotated: 100 });
+    this.recoverProfile();
   }
   // Auditoria nunca interrompe a operação principal; falhas de gravação são ignoradas.
   auditEvent(event) { return this.audit.record(JSON.stringify(event)).catch(() => {}); }
@@ -194,27 +197,28 @@ class Store {
     // Backup só para dados do usuário (anotações, categorias, perfis); o histórico não consome a quota.
     this.save(this.historyFile, history.slice(0, 200), { backup: false });
   }
-  mode(name, target) {
+  modeText(s, target) {
+    let yaml = s.match[2];
+    yaml = yaml.replace(/^disable-model-invocation:[^\r\n]*(?:\r?\n)?/m, '');
+    if (target === 'Só manual') yaml += `${yaml.endsWith('\n') ? '' : '\n'}disable-model-invocation: true`;
+    const check = YAML.parseDocument(yaml, { uniqueKeys: true });
+    if (check.errors.length) throw Error('A edição produziu YAML inválido; o backup está disponível.');
+    return s.raw.slice(0, s.match.index + s.match[1].length) + yaml + s.raw.slice(s.match.index + s.match[0].length - s.match[3].length);
+  }
+  mode(name, target, { backup = true, log = true, expectedSha256 = null } = {}) {
     if (!['Automática', 'Só manual', 'Desligada'].includes(target)) throw Error('Modo inválido.');
     const s = this.parse(this.folder(name));
+    if (expectedSha256 && crypto.createHash('sha256').update(s.raw).digest('hex') !== expectedSha256) throw Error('Skill alterada durante a aplicação do perfil.');
     if (s.mode === target) return null;
-    const backupId = this.backup(s.file, name);
+    const backupId = backup ? this.backup(s.file, name) : null;
     const active = path.join(s.folder, 'SKILL.md'), disabled = active + '.disabled';
     const root = this.root();
     if (target === 'Desligada') this.fsOps.move(root, active, root, disabled);
     else {
       if (s.file === disabled) this.fsOps.move(root, disabled, root, active);
-      // O YAML é validado, mas só a linha do campo controlado é alterada.
-      let yaml = s.match[2];
-      const line = /^disable-model-invocation:[^\r\n]*(?:\r?\n)?/m;
-      yaml = yaml.replace(line, '');
-      if (target === 'Só manual') yaml += `${yaml.endsWith('\n') ? '' : '\n'}disable-model-invocation: true`;
-      const next = s.raw.slice(0, s.match.index + s.match[1].length) + yaml + s.raw.slice(s.match.index + s.match[0].length - s.match[3].length);
-      const check = YAML.parseDocument(yaml, { uniqueKeys: true });
-      if (check.errors.length) throw Error('A edição produziu YAML inválido; o backup está disponível.');
-      fs.writeFileSync(active, next, enc);
+      fs.writeFileSync(active, this.modeText(s, target), enc);
     }
-    this.log(name, `${s.mode} → ${target}`, backupId);
+    if (log) this.log(name, `${s.mode} → ${target}`, backupId);
     return { backupId, warning: s.plugin && target === 'Só manual' ? 'Esta skill parece vir de plugin e pode ignorar o modo Só manual.' : null };
   }
   note(name, note) {
@@ -300,7 +304,50 @@ class Store {
     const profile = this.profiles()[name]; if (!profile) throw Error('Perfil não encontrado.');
     return this.scan().filter(s => s.mode && (profile[s.name] || s.mode) === 'Só manual').map(s => ({ name: s.name, command: s.command, plugin: s.plugin }));
   }
-  applyProfile(name) { const changes = this.previewProfile(name); for (const change of changes) this.mode(change.name, change.to); this.log('', `Perfil ${name} aplicado`); return changes; }
+  recoverProfile() {
+    if (!fs.existsSync(this.profileJournal)) return;
+    const journal = readJson(this.profileJournal);
+    if (journal?.version !== 1 || !Array.isArray(journal.entries)) throw Error('Journal de perfil inválido; recuperação bloqueada.');
+    for (const entry of journal.entries) {
+      if (!validName(entry.name) || !/^[a-f0-9]{64}$/.test(entry.before) || !/^[a-f0-9]{64}$/.test(entry.after) || !/^[\w-]+$/.test(entry.backupId) || !['SKILL.md', 'SKILL.md.disabled'].includes(entry.file)) throw Error('Journal de perfil inválido; recuperação bloqueada.');
+      const folder = this.folder(entry.name), active = path.join(folder, 'SKILL.md'), disabled = active + '.disabled';
+      const saved = path.join(this.dataDir, '_backups', entry.backupId, entry.file);
+      const original = fs.readFileSync(saved);
+      if (crypto.createHash('sha256').update(original).digest('hex') !== entry.before) throw Error('Backup do perfil diverge; recuperação bloqueada.');
+      const current = fs.existsSync(active) ? active : fs.existsSync(disabled) ? disabled : null;
+      if (!current || (fs.existsSync(active) && fs.existsSync(disabled))) throw Error('Estado do perfil ambíguo; recuperação bloqueada.');
+      const st = fs.lstatSync(current);
+      if (!st.isFile() || st.nlink > 1 || st.size > LIMITS.skill) throw Error('Arquivo do perfil inseguro; recuperação bloqueada.');
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(current)).digest('hex');
+      if (digest !== entry.before && digest !== entry.after) throw Error('Skill alterada durante a transação; recuperação bloqueada.');
+      const target = path.join(folder, entry.file);
+      if (current !== target) this.fsOps.move(this.root(), current, this.root(), target);
+      fs.writeFileSync(target, original);
+    }
+    fs.rmSync(this.profileJournal);
+  }
+  applyProfile(name) {
+    if (fs.existsSync(this.profileJournal)) throw Error('Transação de perfil pendente; reinicie o Maestro.');
+    const changes = this.previewProfile(name);
+    if (!changes.length) return changes;
+    const entries = changes.map(change => {
+      const skill = this.parse(this.folder(change.name));
+      const before = crypto.createHash('sha256').update(skill.raw).digest('hex');
+      const after = crypto.createHash('sha256').update(change.to === 'Desligada' ? skill.raw : this.modeText(skill, change.to)).digest('hex');
+      return { name: change.name, to: change.to, file: path.basename(skill.file), before, after, backupId: this.backup(skill.file, change.name) };
+    });
+    const file = fs.openSync(this.profileJournal, 'wx');
+    try { fs.writeSync(file, JSON.stringify({ version: 1, entries })); fs.fsyncSync(file); } finally { fs.closeSync(file); }
+    try {
+      for (const entry of entries) this.mode(entry.name, entry.to, { backup: false, log: false, expectedSha256: entry.before });
+      this.log('', `Perfil ${name} aplicado`);
+      fs.rmSync(this.profileJournal);
+      return changes;
+    } catch (error) {
+      try { this.recoverProfile(); } catch (rollback) { throw Error(`${error.message} Rollback incompleto: ${rollback.message}`); }
+      throw error;
+    }
+  }
   history() { return readJson(this.historyFile, []); }
   // Restaurar reativa conteúdo: o candidato completo vai para a quarentena, passa pelo scanner e só então
   // é promovido por transação. Sem veredito aprovado, nada muda na pasta ativa.
