@@ -16,7 +16,8 @@ const VALID = {
   'trusted-domains': [['git.exemplo.com']], 'remove': ['demo'], 'profiles': [], 'profile-save': ['Padrão'], 'profile-delete': ['Padrão'],
   'profile-preview': ['Padrão'], 'profile-manual-commands': ['Padrão'], 'profile-apply': ['Padrão'], 'history': [], 'retention-review': [],
   'restore': ['2026-01-01T00-00-00-000Z-abc123'], 'config': [], 'about': [], 'choose-path': [], 'autostart': [true],
-  'network-consent': [false], 'update-state': [], 'update-check': [], 'update-download': [], 'update-install': []
+  'network-consent': [false], 'update-state': [], 'update-check': [], 'update-download': [], 'update-install': [],
+  'discovery-scan': [{ tools: ['claude-code', 'codex'], scopes: ['global'] }], 'discovery-cancel': [], 'discovery-project-add': [], 'discovery-project-remove': ['D:\\projeto']
 };
 const consent = { networkConsent: true };
 const wrongTypes = sample => {

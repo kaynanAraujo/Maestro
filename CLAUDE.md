@@ -6,7 +6,7 @@ Este arquivo é lido automaticamente em toda sessão. O estado atual da seguran�
 
 1. Auditoria inicial — concluída. Use o relatório existente; não refaça.
 2. Security Foundation (P0) e estabilização P0.1 — concluídas para desenvolvimento. Distribuição bloqueada até assinatura Authenticode válida. Estado em `SECURITY-P0.md`.
-3. Discovery Engine
+3. Discovery Engine — P1.1 (núcleo: adapters Claude Code e Codex, IPC, testes) concluída; ver `SECURITY-P0.md`.
 4. Varredura completa do computador
 5. Descoberta de agentes e plugins
 6. Maestro Shield

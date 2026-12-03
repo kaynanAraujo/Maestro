@@ -1,5 +1,22 @@
 # P0 Security Foundation — estado atual
 
+## P1.1 — Discovery Engine Core (`main/discovery.js`)
+
+- **Adapters** declarativos por ferramenta (Claude Code, Codex), cada um com allowlist de arquivos e pastas relativos para escopo global (home) e por projeto. Nada fora da allowlist é listado ou aberto; não há varredura livre do disco.
+  - Claude Code global: `~/.claude/{settings.json, CLAUDE.md, plugins/installed_plugins.json, skills/*/SKILL.md, agents/*.md, commands/*.md}` e `~/.claude.json` (só nomes de `mcpServers`). Projeto: `CLAUDE.md`, `.mcp.json`, `.claude/{settings.json, settings.local.json, skills, agents, commands}`.
+  - Codex global: `~/.codex/{config.toml (só nomes de [mcp_servers.*]), AGENTS.md, version.json, skills/*, skills/.system/*, prompts/*.md}`. Projeto: `AGENTS.md`, `.codex/{config.toml, skills}`.
+- **Inventário normalizado**: `{ id, tool, type (tool|skill|agent|command|mcp|plugin|config), scope (global|project), project, name, path, version, sha256, size, duplicateOf? }` + `skipped: [{ path, reason }]` + `stats`.
+- **Segurança**: somente leitura (`open(…, 'r')`, sem escrita/rename/exclusão no módulo — verificado por teste); não executa comandos, Skills nem MCPs; sem rede, sem `process.env`, sem Electron no módulo. Arquivos de credenciais (`.credentials.json`, `auth.json`) não estão na allowlist e o teste confirma que nunca são abertos. Conteúdo nunca é devolvido: só nome/versão do frontmatter, nomes de servidores MCP e nome/versão de plugins; valores de `env`, tokens e argumentos ficam fora do resultado e do cache.
+- **Links**: symlink/junction/hardlink é registrado em `skipped` e não seguido; diretórios intermediários da allowlist também exigem `realpath` igual ao caminho. A base de cada alvo e cada projeto exige `realpath` igual ao caminho. Leitura confere `ino`/tamanho/links entre `lstat` e o handle aberto. **Risco residual**: sem handle nativo, troca de caminho entre validação e abertura no Windows fica mitigada, não eliminada.
+- **Projetos** só entram por diálogo nativo (`discovery-project-add`) e são validados (absoluto, diretório real, nunca raiz de unidade nem a home); o renderer não envia caminhos para varrer. Limite de 50.
+- **Limites**: 2000 arquivos lidos, 64 MB no total, 8 MB por arquivo, 500 entradas por pasta, 10000 itens no inventário, 15 s por varredura (timeout cancela). A leitura por handle usa o tamanho validado. Cancelamento via `discovery-cancel`; varredura concorrente é recusada; resultado parcial não grava cache.
+- **Deduplicação**: por caminho (raízes sobrepostas contam uma vez) e por conteúdo (mesmo tipo, nome e SHA-256 em outro local recebe `duplicateOf`).
+- **Cache** local em `<userData>/descoberta-cache.json`: hash e metadados por caminho, reutilizados quando tamanho, `mtime`, `ctime` e `ino` coincidem; entradas malformadas são ignoradas.
+- **IPC**: `discovery-scan` (objeto estrito `{ tools, scopes }` com enums), `discovery-cancel`, `discovery-project-add`, `discovery-project-remove`; nenhum exige rede. Sem mudança na interface.
+- **Limitações**: variáveis como `CLAUDE_CONFIG_DIR`/`CODEX_HOME` não são lidas (só locais padrão); MCPs por projeto guardados em `~/.claude.json` (`projects[…]`) e Skills internas de plugins não são inventariados (fase 5); versão só quando declarada no frontmatter ou no manifesto de plugins.
+- Instalação, importação, atualização e restauração de Skills continuam bloqueadas; a descoberta não altera esse estado.
+- Verificação P1.1: regressões para junction intermediária, hardlink criado durante a leitura, crescimento de arquivo, invalidação do cache com `mtime` restaurado, limite de itens e cancelamento durante leitura. `npm.cmd test`: 117 aprovados, 0 falhas; `npm.cmd run lint`: sintaxe verificada em 25 arquivos JavaScript.
+
 ## P0.1 — estabilização antes do Discovery Engine
 
 - A interface informa antes da ação que importação, instalação, atualização e restauração de Skills estão bloqueadas sem scanner aprovado. Os controles correspondentes ficam indisponíveis; criação local e gerenciamento de modos permanecem disponíveis.

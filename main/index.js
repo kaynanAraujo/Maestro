@@ -8,13 +8,14 @@ const { UpdateManager } = require('./updater');
 const { SkillUpdates } = require('./skill-updates');
 const { validateChannel } = require('./ipc-schema');
 const { withQuarantineRoom } = require('./security');
+const { DiscoveryEngine, validateProject, DISCOVERY_LIMITS } = require('./discovery');
 app.setName('Maestro');
 app.setPath('userData', path.join(app.getPath('appData'), 'Maestro'));
 app.setAppUserModelId('br.com.maestro.skills');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  let win, store, monitor, installer, updates, skillUpdates;
+  let win, store, monitor, installer, updates, skillUpdates, discovery;
   const sendChange = (_skills, notices) => {
     if (!win || win.isDestroyed()) return;
     win.webContents.send('skills-changed', notices);
@@ -61,7 +62,7 @@ else {
     app.on('second-instance', () => { if (win.isMinimized()) win.restore(); win.focus(); });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { monitor?.stop(); installer?.cancel(); });
+  app.on('before-quit', () => { monitor?.stop(); installer?.cancel(); discovery?.cancel(); });
   handle('scan', (() => store.scan()));
   handle('notices', (() => store.takeNotices()));
   handle('mark-seen', (name => store.markSeen(name)));
@@ -133,4 +134,24 @@ else {
   handle('update-check', (() => { if (!store.config.networkConsent) throw Error('Ative o acesso à rede nas configurações.'); return updates.check(); }));
   handle('update-download', (() => updates.download()));
   handle('update-install', (() => updates.install()));
+  // Descoberta: cache de hashes em descoberta-cache.json (sem conteúdo); projetos autorizados ficam em config.discoveryProjects.
+  const discoveryCache = () => path.join(app.getPath('userData'), 'descoberta-cache.json');
+  const discoveryEngine = () => (discovery ||= new DiscoveryEngine({ cache: (() => { try { return JSON.parse(fs.readFileSync(discoveryCache(), 'utf8')); } catch { return null; } })() }));
+  handle('discovery-scan', (async ({ tools, scopes }) => {
+    const engine = discoveryEngine();
+    const result = await engine.scan({ tools, scopes, projects: store.config.discoveryProjects || [] });
+    if (!result.cancelled) store.save(discoveryCache(), engine.cache, { backup: false });
+    return result;
+  }));
+  handle('discovery-cancel', (() => discovery?.cancel() || false));
+  handle('discovery-project-add', (async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Autorize a pasta do projeto para descoberta' });
+    const list = store.config.discoveryProjects || [];
+    if (r.canceled) return list;
+    if (list.length >= DISCOVERY_LIMITS.projects) throw Error('Limite de projetos autorizados atingido.');
+    store.config.discoveryProjects = [...new Set([...list, await validateProject(r.filePaths[0])])];
+    store.save(store.configFile, store.config);
+    return store.config.discoveryProjects;
+  }));
+  handle('discovery-project-remove', (dir => { store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir); store.save(store.configFile, store.config); return store.config.discoveryProjects; }));
 }
