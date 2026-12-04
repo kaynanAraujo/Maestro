@@ -87,3 +87,10 @@ test('sandbox, contextIsolation, nodeIntegration e CSP permanecem', () => {
   assert.match(html, /Content-Security-Policy" content="default-src 'none'; script-src 'self';[^"]*connect-src 'none'/);
   assert.doesNotMatch(html, /unsafe-inline|unsafe-eval/);
 });
+
+test('UI de descoberta trata metadados como texto e só usa canais existentes', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'discovery.js'), 'utf8');
+  assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+  const used = [...src.matchAll(/call\('(\w+)'/g)].map(m => m[1].replace(/[A-Z]/g, c => '-' + c.toLowerCase()));
+  for (const name of used) assert.ok(SCHEMAS[name], name);
+});

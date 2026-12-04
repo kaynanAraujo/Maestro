@@ -9,6 +9,8 @@ const YAML = require('yaml');
 
 const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, entries: 500, items: 10000, projects: 50, ms: 15000 });
 const SCOPES = Object.freeze(['global', 'project']);
+// Suba ao mudar o formato da entrada ou o comportamento de qualquer parser: cache de outra versão é descartado inteiro.
+const CACHE_VERSION = 2;
 const label = v => (typeof v === 'string' && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) ? v : null);
 
 // Extratores devolvem só metadados não sensíveis (nome, versão, nomes de servidores). Valores nunca saem daqui.
@@ -101,7 +103,7 @@ async function validateProject(dir, home = os.homedir()) {
 class DiscoveryEngine {
   constructor({ home = os.homedir(), adapters = ADAPTERS, limits = {}, cache = null } = {}) {
     this.home = home; this.adapters = adapters; this.limits = Object.freeze({ ...DISCOVERY_LIMITS, ...limits });
-    this.cache = cache?.version === 1 && cache.files && typeof cache.files === 'object' && !Array.isArray(cache.files) ? cache : { version: 1, files: {} };
+    this.cache = cache?.version === CACHE_VERSION && cache.files && typeof cache.files === 'object' && !Array.isArray(cache.files) ? cache : { version: CACHE_VERSION, files: {} };
     this.controller = null;
   }
   cancel() { this.controller?.abort(); return !!this.controller; }
@@ -129,7 +131,7 @@ class DiscoveryEngine {
           run.items.splice(start, 0, { id: `${adapter.id}:tool`, tool: adapter.id, type: 'tool', scope: 'global', project: null, name: adapter.tool, path: null, version: null, sha256: null, size: null });
         }
       }
-      this.cache = { version: 1, files: run.nextCache };
+      this.cache = { version: CACHE_VERSION, files: run.nextCache };
       return result(false);
     } catch (e) {
       if (e.code !== 'cancelled') throw e;
@@ -201,11 +203,11 @@ class DiscoveryEngine {
     if (run.seen.has(key)) return; // dedup por caminho: raízes sobrepostas (projeto dentro de projeto)
     run.seen.add(key);
     let entry = this.cache.files[key];
-    if (entry && entry.size === st.size && entry.mtimeMs === st.mtimeMs && entry.ctimeMs === st.ctimeMs && entry.ino === String(st.ino) && /^[a-f0-9]{64}$/.test(entry.sha256)) run.cached++;
+    if (entry && entry.size === st.size && entry.mtimeMs === st.mtimeMs && entry.ctimeMs === st.ctimeMs && entry.ino === String(st.ino) && entry.parser === (parser || null) && /^[a-f0-9]{64}$/.test(entry.sha256)) run.cached++;
     else {
       let buf;
       try { buf = await this.read(file, st, run); } catch (e) { if (!e.code || e.code === 'cancelled') throw e; run.skipped.push({ path: file, reason: e.code }); return; }
-      entry = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: String(st.ino), sha256: crypto.createHash('sha256').update(buf).digest('hex'), ...(parser ? PARSERS[parser](buf) : {}) };
+      entry = { parser: parser || null, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: String(st.ino), sha256: crypto.createHash('sha256').update(buf).digest('hex'), ...(parser ? PARSERS[parser](buf) : {}) };
     }
     aborted(run.signal);
     run.nextCache[key] = entry;
@@ -225,4 +227,4 @@ class DiscoveryEngine {
   }
 }
 
-module.exports = { DiscoveryEngine, ADAPTERS, DISCOVERY_LIMITS, SCOPES, validateProject, PARSERS };
+module.exports = { CACHE_VERSION, DiscoveryEngine, ADAPTERS, DISCOVERY_LIMITS, SCOPES, validateProject, PARSERS };

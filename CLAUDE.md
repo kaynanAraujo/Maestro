@@ -6,7 +6,7 @@ Este arquivo é lido automaticamente em toda sessão. O estado atual da seguran�
 
 1. Auditoria inicial — concluída. Use o relatório existente; não refaça.
 2. Security Foundation (P0) e estabilização P0.1 — concluídas para desenvolvimento. Distribuição bloqueada até assinatura Authenticode válida. Estado em `SECURITY-P0.md`.
-3. Discovery Engine — P1.1 (núcleo) e P1.2 (adapters Cursor, Gemini CLI, OpenCode e VS Code) concluídas; ver `SECURITY-P0.md`.
+3. Discovery Engine — P1.1 (núcleo), P1.2 (adapters Cursor, Gemini CLI, OpenCode e VS Code) e P1.3 (Discovery UI) concluídas para desenvolvimento; ver `SECURITY-P0.md`.
 4. Varredura completa do computador
 5. Descoberta de agentes e plugins
 6. Maestro Shield

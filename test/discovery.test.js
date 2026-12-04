@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DiscoveryEngine, validateProject } = require('../main/discovery');
+const { DiscoveryEngine, validateProject, CACHE_VERSION } = require('../main/discovery');
 
 const SECRET = 'sk-segredo-NAO-PODE-VAZAR';
 const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -191,7 +191,7 @@ test('cache reaproveita hash e é invalidado por mudança', async t => {
   assert.equal(third.stats.files, 1);
   assert.equal(find(third, i => i.name === 'demo')[0].version, '3.0.0');
   const key = process.platform === 'win32' ? file.toLowerCase() : file;
-  const bad = new DiscoveryEngine({ home, cache: { version: 1, files: { [key]: { size: 1, sha256: 'x', children: [{ type: 'tool', name: '../x' }] } } } });
+  const bad = new DiscoveryEngine({ home, cache: { version: CACHE_VERSION, files: { [key]: { size: 1, sha256: 'x', children: [{ type: 'tool', name: '../x' }] } } } });
   assert.equal(find(await bad.scan({ scopes: ['global'] }), i => i.name === 'demo')[0].sha256, sha(file), 'cache inválido é ignorado');
 });
 
@@ -341,4 +341,19 @@ test('P1.2: JSON com comentários não vaza e links em cada nova base ou ancestr
   assert.ok(!result.items.some(i => i.path?.startsWith(outside + path.sep)));
   assert.ok(!result.items.some(i => i.tool === 'claude-code' || i.tool === 'cursor'), 'filtro de ferramentas respeitado');
   assert.doesNotMatch(JSON.stringify(result), new RegExp(SECRET));
+});
+
+test('cache de outra versão ou de outro parser é descartado (regressão: parser OpenCode corrigido)', async t => {
+  const { home } = fixture(t);
+  const file = put(path.join(home, '.config', 'opencode', 'opencode.json'), JSON.stringify({ mcp: { atual: {} } }));
+  const engine = new DiscoveryEngine({ home });
+  await engine.scan({ tools: ['opencode'], scopes: ['global'] });
+  const key = Object.keys(engine.cache.files).find(k => k.endsWith('opencode.json'));
+  const stale = c => ({ ...c, files: { [key]: { ...c.files[key], children: [] } } }); // entrada gerada pelo parser antigo, sem MCPs
+  for (const cache of [{ ...stale(engine.cache), version: 1 }, (c => (c.files[key].parser = 'mcpJson', c))(stale(engine.cache))]) {
+    const r = await new DiscoveryEngine({ home, cache }).scan({ tools: ['opencode'], scopes: ['global'] });
+    assert.equal(r.stats.cached, 0); assert.ok(r.items.some(i => i.type === 'mcp' && i.name === 'atual'), file);
+  }
+  const same = await new DiscoveryEngine({ home, cache: JSON.parse(JSON.stringify(engine.cache)) }).scan({ tools: ['opencode'], scopes: ['global'] });
+  assert.equal(same.stats.cached, 1);
 });

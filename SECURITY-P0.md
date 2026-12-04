@@ -1,5 +1,14 @@
 # P0 Security Foundation — estado atual
 
+## P1.3 — Discovery UI (`renderer/discovery.js`)
+
+- **Cache:** `CACHE_VERSION = 2` e cada entrada grava o parser usado; cache de outra versão ou com parser diferente é descartado (regressão do parser OpenCode coberta em teste). Suba `CACHE_VERSION` ao mudar formato de entrada ou comportamento de parser.
+- **Interface:** aba Descoberta com as seis ferramentas (também filtro), contagens reais por tipo, inventário em tabela com busca e filtros (ferramenta, tipo, escopo, projeto), detalhes (origem, caminho, versão, SHA-256, tamanho, duplicatas), projetos autorizados (diálogo nativo/remoção com confirmação), varredura manual, cancelamento e itens ignorados com motivo.
+- **Segurança:** somente os canais `discovery-*` e `config` existentes; nenhum canal novo. Todo metadado é inserido com `textContent` (teste estático proíbe `innerHTML`/`eval`). A interface diz em destaque e em cada detalhe que encontrado não significa seguro nem aprovado; não há ações de executar, instalar ou aprovar. Conteúdo de arquivos e valores de MCP não chegam ao renderer.
+- **Revisão:** revogar um projeto agora limpa o inventário visível; resultados de varreduras iniciadas antes de uma mudança nas autorizações são descartados. O painel de detalhes isola os controles atrás dele, fecha com Escape e restaura o foco à linha quando ela ainda existe (senão, à aba ativa).
+- **Limitações:** não há canal de progresso, então o progresso é indeterminado. O inventário não persiste entre sessões (só o cache de hashes no processo principal).
+- **Verificação:** app em execução com appData isolado: varredura real (25 arquivos, 27 linhas), renderer sem `require`/`process`, zero erros de console, detalhes por teclado, foco restaurado e janela de teste reduzida a 460 px (444 px de conteúdo), com todos os controles dentro da tela. O IPC chamou o seletor com `openDirectory` e um cancelamento simulado preservou a lista vazia; a janela nativa não pôde ser automatizada neste ambiente. Testes de regressão exercitam metadados hostis, revogação e resposta tardia de varredura. A verificação anterior via CDP cobriu cancelamento, cache, filtros, estado vazio e recusa de IPC fora do schema. `npm.cmd test`: 124 aprovados, 0 falhas; `npm.cmd run lint`: 27 arquivos; `git diff --check`: sem erros.
+
 ## P1.2 — adapters adicionais
 
 - **Cursor:** `~/.cursor` e `<projeto>/.cursor`: `mcp.json`, regras `.mdc`, Skills, agentes e comandos. Referências: [configuração MCP](https://cursor.com/guides/coding-agent-mcp) e [pastas de customização](https://cursor.com/docs/cloud-agent/self-hosted/pool).
