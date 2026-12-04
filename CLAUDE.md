@@ -9,7 +9,7 @@ Este arquivo é lido automaticamente em toda sessão. O estado atual da seguran�
 3. Discovery Engine — P1.1–P1.4 implementadas; P1.5 validada para desenvolvimento, com bloqueios de pacote em `SECURITY-P0.md`.
 4. Varredura completa do computador
 5. Descoberta de agentes e plugins
-6. Maestro Shield
+6. Maestro Shield — P2.1 (núcleo fail-closed, sem scanner de produção) implementada para desenvolvimento; P2.2/P2.3 pendentes.
 7. Integração Cisco e NVIDIA
 8. Quarentena e monitoramento
 9. Redesign e animações

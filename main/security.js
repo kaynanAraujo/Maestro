@@ -86,19 +86,23 @@ class ScannerAdapter {
   }
   // Ausência, exceção, timeout, cancelamento ou resposta inválida nunca aprovam.
   // O scanner recebe um AbortSignal; ao esgotar o tempo, ele é cancelado (não apenas ignorado).
-  static async run(scanner, artifact, inventory, { timeoutMs = 60000 } = {}) {
+  static async run(scanner, artifact, inventory, { timeoutMs = 60000, signal } = {}) {
     if (!scanner || typeof scanner.scan !== 'function') return { status: 'inconclusive', findings: ['Scanner ausente.'], sha256: null };
     let timer;
     const controller = new AbortController();
+    const cancel = () => controller.abort(Error('Análise cancelada.'));
+    if (signal?.aborted) return { status: 'inconclusive', findings: ['Análise cancelada.'], sha256: null };
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
-      const timeout = new Promise(resolve => { timer = setTimeout(() => { controller.abort(Error('Tempo de análise esgotado.')); resolve({ status: 'inconclusive', findings: ['Tempo de análise esgotado.'], sha256: null }); }, timeoutMs); });
-      const verdict = ScannerAdapter.validate(await Promise.race([Promise.resolve().then(() => scanner.scan(artifact, inventory, { signal: controller.signal })), timeout]));
-      if (controller.signal.aborted) return { status: 'inconclusive', findings: ['Tempo de análise esgotado.'], sha256: null };
+      const timeout = new Promise(resolve => { timer = setTimeout(() => { resolve({ status: 'inconclusive', findings: ['Tempo de análise esgotado.'], sha256: null }); controller.abort(Error('Tempo de análise esgotado.')); }, timeoutMs); });
+      const cancelled = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve({ status: 'inconclusive', findings: ['Análise cancelada.'], sha256: null }), { once: true }));
+      const verdict = ScannerAdapter.validate(await Promise.race([Promise.resolve().then(() => scanner.scan(artifact, inventory, { signal: controller.signal })), timeout, cancelled]));
+      if (controller.signal.aborted) return { status: 'inconclusive', findings: [signal?.aborted ? 'Análise cancelada.' : 'Tempo de análise esgotado.'], sha256: null };
       // O hash vinculado ao veredito é sempre o do inventário local, nunca um valor inventado pelo scanner.
       if (verdict.status === 'approved' && verdict.sha256 !== inventory?.sha256) return { status: 'inconclusive', findings: ['Veredito sem vínculo com o inventário.'], sha256: null };
       return verdict;
     } catch (error) { return { status: 'inconclusive', findings: [`Falha do scanner: ${redact(error?.message || error).slice(0, 500)}`], sha256: null }; }
-    finally { clearTimeout(timer); }
+    finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
   }
 }
 // Mede uma árvore sem seguir links; interrompe ao passar do limite.
