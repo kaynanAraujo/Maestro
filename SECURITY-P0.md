@@ -1,5 +1,13 @@
 # P0 Security Foundation — estado atual
 
+## P1.5 — Validação do Discovery Engine
+
+- **Carga isolada:** `node scripts/discovery-benchmark.js` cria 100, 500 e 2.000 arquivos em pastas temporárias (máximo de 500 por pasta) e exige inventário completo. Amostra sem outros testes concorrentes nesta máquina, frio/quente: 100 = 81/5 ms, CPU 62/0 ms, RSS 63 MiB; 500 = 331/19 ms, CPU 141/16 ms, RSS 69 MiB; 2.000 = 1.216/77 ms, CPU 671/63 ms, RSS 77–78 MiB. Cache quente: 100%, sem releitura de conteúdo; atraso máximo do temporizador de 20 ms ficou abaixo da resolução de 1 ms. Nenhum item ignorado. Tempos variam com carga do sistema; o temporizador mede apenas o processo Node, não a responsividade visual do Electron. O primeiro ensaio com 2.000 numa só pasta confirmou o limite existente de 500 entradas e resultado incompleto.
+- **Integração:** 134 testes aprovados, cobrindo os seis adapters, IPC, cache, monitor, revogação, cancelamento e UI. O Electron com appData isolado abriu a aba, varreu 25 arquivos/27 linhas, alternou o monitor, restaurou foco e não registrou erro de console. CPU principal com monitor ativo por 3 s: 0–16 ms; RSS 111–115 MiB, working set total 329–383 MiB. O redimensionamento oscilou nesta sessão remota; a última execução atingiu 444 px com todos os controles dentro da tela.
+- **Pacote:** `dist/win-unpacked` existente falhou na verificação: fuses inseguros, manifesto nativo ausente do ASAR e Authenticode `NotSigned`. A pasta pode ser anterior ao código atual; não foi reconstruída porque o build público exige certificado. Distribuição segue bloqueada, sem contornar a assinatura.
+- **Propostas antes de mudança estrutural:** para fechar TOCTOU, ampliar o helper nativo para abrir e ler pelo mesmo handle com cadeia travada, limite de bytes, hash e protocolo versionado; requer revisão de segurança, testes Windows e binário assinado. Para JSONC, considerar parser estrito local com limite de tamanho/profundidade e extração apenas de nomes MCP; rejeitar ambiguidades e manter segredo fora de cache/IPC. Nenhuma dessas mudanças foi implementada nesta etapa.
+- **Prontidão:** núcleo e interface aptos para trabalho de desenvolvimento do Maestro Shield; pacote distribuível bloqueado pelos controles acima. Não houve evidência de gargalo que justificasse otimização do motor.
+
 ## P1.4 — Monitoramento local (`main/discovery-monitor.js`)
 
 - **Opt-in:** `discoveryMonitorEnabled` inicia falso; a aba Descoberta permite ativar/desativar. Não há rede, execução de componentes nem novas dependências. Watchers são fechados ao desativar, revogar projetos e encerrar o app.
