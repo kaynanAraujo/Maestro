@@ -262,3 +262,83 @@ test('JSON inválido é registrado sem derrubar a varredura', async t => {
   assert.ok(r.skipped.some(s => s.reason === 'invalid-json'));
   assert.ok(r.items.some(i => i.name === 'demo'));
 });
+
+test('adapters P1.2 inventariam caminhos oficiais e extraem só nomes MCP', async t => {
+  const { home, proj } = fixture(t);
+  put(path.join(home, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { cursorGlobal: { env: { TOKEN: SECRET } } } }));
+  put(path.join(home, '.cursor', 'rules', 'global.mdc'), '---\ndescription: regra\n---\ntexto');
+  put(path.join(proj, '.cursor', 'skills', 'edit', 'SKILL.md'), skill('edit'));
+  put(path.join(proj, '.cursor', 'agents', 'review.md'), '---\nname: review\n---\ntexto');
+  put(path.join(proj, '.cursor', 'commands', 'deploy.md'), 'texto');
+  put(path.join(proj, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { cursorProject: { headers: { Authorization: SECRET } } } }));
+  put(path.join(home, '.gemini', 'settings.json'), JSON.stringify({ mcpServers: { geminiGlobal: { env: { TOKEN: SECRET } } } }));
+  put(path.join(proj, 'GEMINI.md'), 'instruções');
+  put(path.join(proj, '.gemini', 'settings.json'), JSON.stringify({ mcpServers: { geminiProject: { command: SECRET } } }));
+  put(path.join(proj, '.gemini', 'skills', 'analyze', 'SKILL.md'), skill('analyze'));
+  put(path.join(proj, '.gemini', 'agents', 'research.md'), 'texto');
+  put(path.join(proj, '.gemini', 'commands', 'plan.toml'), `prompt = "${SECRET}"`);
+  put(path.join(home, '.config', 'opencode', 'opencode.json'), JSON.stringify({ mcp: { openGlobal: { type: 'local', command: [SECRET] } } }));
+  put(path.join(proj, 'opencode.jsonc'), `// ${SECRET}\n{ "mcp": { "ignored": {} } }`);
+  put(path.join(proj, '.opencode', 'opencode.json'), JSON.stringify({ mcp: { openProject: { type: 'remote', headers: { Authorization: SECRET } } } }));
+  put(path.join(proj, '.opencode', 'skills', 'test', 'SKILL.md'), skill('test'));
+  put(path.join(proj, '.opencode', 'agents', 'audit.md'), 'texto');
+  put(path.join(proj, '.opencode', 'commands', 'check.md'), 'texto');
+  put(path.join(home, '.copilot', 'mcp-config.json'), JSON.stringify({ mcpServers: { vsGlobal: { env: { TOKEN: SECRET } } } }));
+  put(path.join(home, '.copilot', 'skills', 'personal', 'SKILL.md'), skill('personal'));
+  put(path.join(proj, '.github', 'copilot-instructions.md'), 'instruções');
+  put(path.join(proj, '.github', 'instructions', 'style.instructions.md'), 'texto');
+  put(path.join(proj, '.github', 'agents', 'reviewer.agent.md'), 'texto');
+  put(path.join(proj, '.github', 'prompts', 'explain.prompt.md'), 'texto');
+  put(path.join(proj, '.github', 'skills', 'shared', 'SKILL.md'), skill('shared'));
+  put(path.join(proj, '.vscode', 'mcp.json'), JSON.stringify({ servers: { vsProject: { headers: { Authorization: SECRET } } } }));
+  put(path.join(home, '.agents', 'skills', 'codex-global', 'SKILL.md'), skill('codex-global'));
+  put(path.join(proj, '.agents', 'skills', 'codex-project', 'SKILL.md'), skill('codex-project'));
+  const engine = new DiscoveryEngine({ home });
+  const result = await engine.scan({ projects: [proj] });
+  assert.deepEqual(find(result, i => i.type === 'tool').map(i => i.name), ['Claude Code', 'Codex', 'Cursor', 'Gemini CLI', 'OpenCode', 'VS Code']);
+  assert.deepEqual(find(result, i => i.type === 'mcp').map(i => `${i.tool}/${i.name}`).sort(), [
+    'claude-code/banco', 'claude-code/github', 'codex/docs', 'codex/meu-mcp',
+    'cursor/cursorGlobal', 'cursor/cursorProject', 'gemini-cli/geminiGlobal', 'gemini-cli/geminiProject',
+    'opencode/openGlobal', 'opencode/openProject', 'vscode/vsGlobal', 'vscode/vsProject'
+  ].sort());
+  for (const [tool, type, name] of [['cursor', 'config', 'global'], ['cursor', 'skill', 'edit'], ['gemini-cli', 'command', 'plan'], ['opencode', 'config', 'opencode.jsonc'], ['vscode', 'config', 'style'], ['vscode', 'agent', 'reviewer'], ['vscode', 'command', 'explain'], ['codex', 'skill', 'codex-global'], ['codex', 'skill', 'codex-project']]) assert.ok(result.items.some(i => i.tool === tool && i.type === type && i.name === name), `${tool}/${name}`);
+  assert.ok(!result.items.some(i => i.name === 'ignored'), 'JSONC não é interpretado como JSON');
+  assert.doesNotMatch(JSON.stringify(result) + JSON.stringify(engine.cache), new RegExp(SECRET));
+  const cached = await engine.scan({ projects: [proj] });
+  assert.equal(cached.stats.files, 0);
+  assert.deepEqual(cached.items, result.items);
+});
+
+test('P1.2 não abre credenciais nem atravessa links dos novos adapters', async t => {
+  const { home, proj, outside } = fixture(t);
+  for (const dir of [path.join(home, '.cursor'), path.join(home, '.gemini'), path.join(home, '.config', 'opencode'), path.join(home, '.copilot')]) {
+    put(path.join(dir, 'auth.json'), SECRET);
+    put(path.join(dir, 'skills', 'safe', 'SKILL.md'), skill('safe'));
+  }
+  const linked = path.join(proj, '.cursor');
+  fs.symlinkSync(outside, linked, 'junction');
+  const opened = [], open = fs.promises.open;
+  fs.promises.open = async (file, flags, ...rest) => { opened.push([String(file), flags]); return open(file, flags, ...rest); };
+  t.after(() => { fs.promises.open = open; });
+  const result = await new DiscoveryEngine({ home }).scan({ projects: [proj] });
+  assert.ok(opened.every(([file, flags]) => flags === 'r' && !file.endsWith('auth.json')));
+  assert.ok(result.skipped.some(s => s.path === linked && s.reason === 'link'));
+  assert.ok(!result.items.some(i => i.path?.startsWith(linked + path.sep)));
+});
+
+test('P1.2: JSON com comentários não vaza e links em cada nova base ou ancestral são recusados', async t => {
+  const { home, proj, outside } = fixture(t);
+  put(path.join(proj, '.vscode', 'mcp.json'), `// ${SECRET}\n{ "servers": { "comentado": {} } }`);
+  put(path.join(outside, 'opencode', 'opencode.json'), JSON.stringify({ mcp: { viaLink: {} } }));
+  fs.symlinkSync(outside, path.join(home, '.config'), 'junction');
+  const links = ['.github', '.opencode', '.gemini', '.agents'].map(d => { const p = path.join(proj, d); fs.symlinkSync(outside, p, 'junction'); return p; });
+  const result = await new DiscoveryEngine({ home }).scan({ tools: ['codex', 'gemini-cli', 'opencode', 'vscode'], projects: [proj] });
+  assert.ok(result.skipped.some(s => s.path === path.join(proj, '.vscode', 'mcp.json') && s.reason === 'invalid-json'));
+  assert.ok(result.items.some(i => i.tool === 'vscode' && i.name === 'mcp.json'));
+  assert.ok(!result.items.some(i => ['comentado', 'viaLink', 'externa'].includes(i.name)));
+  assert.ok(result.skipped.some(s => s.path === path.join(home, '.config', 'opencode') && s.reason === 'link'));
+  for (const p of links) assert.ok(result.skipped.some(s => s.path === p && s.reason === 'link'), p);
+  assert.ok(!result.items.some(i => i.path?.startsWith(outside + path.sep)));
+  assert.ok(!result.items.some(i => i.tool === 'claude-code' || i.tool === 'cursor'), 'filtro de ferramentas respeitado');
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(SECRET));
+});

@@ -81,7 +81,7 @@ const SCHEMAS = Object.freeze({
   'update-download': { args: [], requires: [NETWORK] },
   'update-install': { args: [], requires: [NETWORK] },
   // Descoberta (P1.1): somente leitura, sem rede. Projetos só entram por diálogo nativo; o renderer não envia caminhos para varrer.
-  'discovery-scan': { args: [T.object({ tools: T.list(T.oneOf(['claude-code', 'codex']), 2), scopes: T.list(T.oneOf(['global', 'project']), 2) })] },
+  'discovery-scan': { args: [T.object({ tools: T.list(T.oneOf(['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode']), 6), scopes: T.list(T.oneOf(['global', 'project']), 2) })] },
   'discovery-cancel': { args: [] },
   'discovery-project-add': { args: [] },
   'discovery-project-remove': { args: [T.text(1024, { empty: false })] }

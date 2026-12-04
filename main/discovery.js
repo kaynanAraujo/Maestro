@@ -18,9 +18,12 @@ function frontmatter(buf) {
   try { const y = YAML.parse(m[1], { maxAliasCount: 0 }) || {}; return { name: label(y.name), version: label(y.version == null ? null : String(y.version)) }; } catch { return {}; }
 }
 const names = list => [...new Set(list)].filter(n => /^[\w.@-]{1,120}$/.test(n)).slice(0, DISCOVERY_LIMITS.entries);
+const mcpChildren = value => names(value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []).map(name => ({ type: 'mcp', name }));
 const PARSERS = {
   frontmatter: buf => ({ meta: frontmatter(buf) }),
-  mcpJson: buf => { try { const j = JSON.parse(buf.toString('utf8')); return { children: names(Object.keys(j?.mcpServers || {})).map(name => ({ type: 'mcp', name })) }; } catch { return { error: 'invalid-json' }; } },
+  mcpJson: buf => { try { return { children: mcpChildren(JSON.parse(buf.toString('utf8'))?.mcpServers) }; } catch { return { error: 'invalid-json' }; } },
+  vscodeMcp: buf => { try { return { children: mcpChildren(JSON.parse(buf.toString('utf8'))?.servers) }; } catch { return { error: 'invalid-json' }; } },
+  opencodeJson: buf => { try { return { children: mcpChildren(JSON.parse(buf.toString('utf8'))?.mcp) }; } catch { return { error: 'invalid-json' }; } },
   mcpToml: buf => ({ children: names([...buf.toString('utf8').matchAll(/^\s*\[mcp_servers\.(?:"([^"\r\n]+)"|([\w-]+))\]\s*$/gm)].map(m => m[1] || m[2])).map(name => ({ type: 'mcp', name })) }),
   claudePlugins: buf => {
     try {
@@ -50,12 +53,34 @@ const ADAPTERS = Object.freeze([
     id: 'codex', tool: 'Codex',
     global: home => [
       { base: path.join(home, '.codex'), files: [['config.toml', 'config', 'mcpToml'], ['AGENTS.md', 'config'], ['version.json', 'config']],
-        dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['skills/.system', 'skill', { manifest: 'SKILL.md' }], ['prompts', 'command', { ext: '.md' }]] }
+        dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['skills/.system', 'skill', { manifest: 'SKILL.md' }], ['prompts', 'command', { ext: '.md' }]] },
+      { base: path.join(home, '.agents'), dirs: [['skills', 'skill', { manifest: 'SKILL.md' }]] }
     ],
     project: dir => [
       { base: dir, files: [['AGENTS.md', 'config']] },
-      { base: path.join(dir, '.codex'), files: [['config.toml', 'config', 'mcpToml']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }]] }
+      { base: path.join(dir, '.codex'), files: [['config.toml', 'config', 'mcpToml']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }]] },
+      { base: path.join(dir, '.agents'), dirs: [['skills', 'skill', { manifest: 'SKILL.md' }]] }
     ]
+  },
+  {
+    id: 'cursor', tool: 'Cursor',
+    global: home => [{ base: path.join(home, '.cursor'), files: [['mcp.json', 'config', 'mcpJson']], dirs: [['rules', 'config', { ext: '.mdc' }], ['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.md' }]] }],
+    project: dir => [{ base: path.join(dir, '.cursor'), files: [['mcp.json', 'config', 'mcpJson']], dirs: [['rules', 'config', { ext: '.mdc' }], ['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.md' }]] }]
+  },
+  {
+    id: 'gemini-cli', tool: 'Gemini CLI',
+    global: home => [{ base: path.join(home, '.gemini'), files: [['settings.json', 'config', 'mcpJson'], ['GEMINI.md', 'config']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.toml' }]] }],
+    project: dir => [{ base: dir, files: [['GEMINI.md', 'config']] }, { base: path.join(dir, '.gemini'), files: [['settings.json', 'config', 'mcpJson']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.toml' }]] }]
+  },
+  {
+    id: 'opencode', tool: 'OpenCode',
+    global: home => [{ base: path.join(home, '.config', 'opencode'), files: [['opencode.json', 'config', 'opencodeJson'], ['opencode.jsonc', 'config']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.md' }]] }],
+    project: dir => [{ base: dir, files: [['opencode.json', 'config', 'opencodeJson'], ['opencode.jsonc', 'config']] }, { base: path.join(dir, '.opencode'), files: [['opencode.json', 'config', 'opencodeJson'], ['opencode.jsonc', 'config']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.md' }]] }]
+  },
+  {
+    id: 'vscode', tool: 'VS Code',
+    global: home => [{ base: path.join(home, '.copilot'), files: [['mcp-config.json', 'config', 'mcpJson']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }]] }],
+    project: dir => [{ base: path.join(dir, '.github'), files: [['copilot-instructions.md', 'config']], dirs: [['instructions', 'config', { ext: '.instructions.md' }], ['agents', 'agent', { ext: '.agent.md' }], ['prompts', 'command', { ext: '.prompt.md' }], ['skills', 'skill', { manifest: 'SKILL.md' }]] }, { base: path.join(dir, '.vscode'), files: [['mcp.json', 'config', 'vscodeMcp']] }]
   }
 ]);
 
