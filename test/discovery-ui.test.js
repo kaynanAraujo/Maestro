@@ -26,11 +26,12 @@ test('renderer trata metadados como texto, revoga projeto e ignora varredura obs
   let release, drawerTrigger, closed = false;
   const call = async (name) => {
     if (name === 'config') return { discoveryProjects: [item.project] };
+    if (name === 'discoveryMonitorState') return { enabled: false, status: 'off', watchers: 0, history: [] };
     if (name === 'discoveryScan') return new Promise(resolve => { release = () => resolve({ items: [item], skipped: [], stats: { files: 1, cached: 0 }, scannedAt: new Date().toISOString() }); });
     if (name === 'discoveryProjectRemove') return [];
     throw Error(name);
   };
-  const context = { $, node, call, confirm: () => true, showToast: () => {}, showDetails: trigger => { drawerTrigger = trigger; $('detail').classList.remove('hidden'); }, closeDetails: () => { closed = true; $('detail').classList.add('hidden'); }, action: async fn => fn(), document: { querySelector: () => nav }, Date, Set, String };
+  const context = { $, node, call, confirm: () => true, showToast: () => {}, showDetails: trigger => { drawerTrigger = trigger; $('detail').classList.remove('hidden'); }, closeDetails: () => { closed = true; $('detail').classList.add('hidden'); }, action: async fn => fn(), document: { querySelector: () => nav }, window: { maestro: { onDiscoveryMonitor: () => {} } }, Date, Set, String };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'discovery.js'), 'utf8'), context);
   await nav.onclick();
   const first = $('discScan').onclick(); release(); await first;

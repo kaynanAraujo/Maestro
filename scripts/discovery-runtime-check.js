@@ -22,6 +22,13 @@ if (process.versions.electron) {
         report.page = await wc.executeJavaScript(`(async () => {
           document.querySelector('nav button[data-view="discovery"]').click();
           await new Promise(resolve => setTimeout(resolve, 100));
+          const monitorDefaultOff = !document.getElementById('discMonitorEnabled').checked;
+          document.getElementById('discMonitorEnabled').click();
+          await new Promise(resolve => setTimeout(resolve, 500));
+          const monitorOn = (await window.maestro.discoveryMonitorState()).value.enabled;
+          document.getElementById('discMonitorEnabled').click();
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const monitorOff = !(await window.maestro.discoveryMonitorState()).value.enabled;
           document.getElementById('discScan').click();
           for (let n = 0; n < 200 && !document.getElementById('discStatus').textContent.includes('concluída'); n++) await new Promise(resolve => setTimeout(resolve, 100));
           const row = document.querySelector('#discRows tr');
@@ -29,10 +36,16 @@ if (process.versions.electron) {
           const drawerOpened = !document.getElementById('detail').classList.contains('hidden');
           document.getElementById('closeDetail').click();
           return { heading: document.querySelector('#discovery h1').textContent, status: document.getElementById('discStatus').textContent,
-            sandbox: typeof process === 'undefined' && typeof require === 'undefined', rows: document.querySelectorAll('#discRows tr').length,
+            sandbox: typeof process === 'undefined' && typeof require === 'undefined', monitorDefaultOff, monitorOn, monitorOff, rows: document.querySelectorAll('#discRows tr').length,
             drawerOpened, focusReturned: document.activeElement === row, width: innerWidth,
             controlsWithin: [...document.querySelectorAll('#discovery input, #discovery select, #discovery button')].every(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }) };
         })()`);
+        await wc.executeJavaScript('window.maestro.discoveryMonitorSet(true)');
+        const cpuBefore = process.cpuUsage(), rssBefore = process.memoryUsage().rss;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const cpuAfter = process.cpuUsage(cpuBefore);
+        report.resources = { monitorMainCpuMsOver3s: (cpuAfter.user + cpuAfter.system) / 1000, mainRssMiBBefore: Math.round(rssBefore / 1048576), mainRssMiBAfter: Math.round(process.memoryUsage().rss / 1048576), appWorkingSetMiB: Math.round(app.getAppMetrics().reduce((sum, m) => sum + (m.memory?.workingSetSize || 0), 0) / 1024) };
+        await wc.executeJavaScript('window.maestro.discoveryMonitorSet(false)');
       } catch (error) { report.errors.push(error.stack || error.message); }
       fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report));
       app.quit();
@@ -59,6 +72,9 @@ if (process.versions.electron) {
     assert.equal(report.page.heading, 'Descoberta');
     assert.match(report.page.status, /concluída/);
     assert.equal(report.page.sandbox, true);
+    assert.equal(report.page.monitorDefaultOff, true);
+    assert.equal(report.page.monitorOn, true);
+    assert.equal(report.page.monitorOff, true);
     assert.equal(report.page.drawerOpened, true);
     assert.equal(report.page.focusReturned, true);
     assert.ok(report.page.width <= 460, `largura real: ${report.page.width}`);

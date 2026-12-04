@@ -9,13 +9,14 @@ const { SkillUpdates } = require('./skill-updates');
 const { validateChannel } = require('./ipc-schema');
 const { withQuarantineRoom } = require('./security');
 const { DiscoveryEngine, validateProject, DISCOVERY_LIMITS } = require('./discovery');
+const { DiscoveryMonitor } = require('./discovery-monitor');
 app.setName('Maestro');
 app.setPath('userData', path.join(app.getPath('appData'), 'Maestro'));
 app.setAppUserModelId('br.com.maestro.skills');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  let win, store, monitor, installer, updates, skillUpdates, discovery;
+  let win, store, monitor, installer, updates, skillUpdates, discovery, discoveryMonitor;
   const sendChange = (_skills, notices) => {
     if (!win || win.isDestroyed()) return;
     win.webContents.send('skills-changed', notices);
@@ -57,12 +58,14 @@ else {
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', e => e.preventDefault());
     monitor = new SkillMonitor(store, sendChange); monitor.start();
+    discoveryMonitor = new DiscoveryMonitor(store, state => { if (win && !win.isDestroyed()) win.webContents.send('discovery-monitor-changed', state); });
+    if (store.config.discoveryMonitorEnabled === true) discoveryMonitor.start().catch(() => {});
     // Recuperação de transações interrompidas: só aqui, uma vez, antes de qualquer importação ou restauração.
     store.recoverTransactions().catch(e => { try { store.recordError(`Recuperação de transação: ${e.message}`); } catch {} });
     app.on('second-instance', () => { if (win.isMinimized()) win.restore(); win.focus(); });
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { monitor?.stop(); installer?.cancel(); discovery?.cancel(); });
+  app.on('before-quit', () => { monitor?.stop(); installer?.cancel(); discovery?.cancel(); discoveryMonitor?.stop(); });
   handle('scan', (() => store.scan()));
   handle('notices', (() => store.takeNotices()));
   handle('mark-seen', (name => store.markSeen(name)));
@@ -144,6 +147,13 @@ else {
     return result;
   }));
   handle('discovery-cancel', (() => discovery?.cancel() || false));
+  handle('discovery-monitor-state', (() => discoveryMonitor.snapshot()));
+  handle('discovery-monitor-set', (async enabled => {
+    store.config.discoveryMonitorEnabled = enabled;
+    store.save(store.configFile, store.config);
+    if (enabled) await discoveryMonitor.start(); else discoveryMonitor.stop();
+    return discoveryMonitor.snapshot();
+  }));
   handle('discovery-project-add', (async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Autorize a pasta do projeto para descoberta' });
     const list = store.config.discoveryProjects || [];
@@ -151,7 +161,8 @@ else {
     if (list.length >= DISCOVERY_LIMITS.projects) throw Error('Limite de projetos autorizados atingido.');
     store.config.discoveryProjects = [...new Set([...list, await validateProject(r.filePaths[0])])];
     store.save(store.configFile, store.config);
+    await discoveryMonitor.projectsChanged();
     return store.config.discoveryProjects;
   }));
-  handle('discovery-project-remove', (dir => { store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir); store.save(store.configFile, store.config); return store.config.discoveryProjects; }));
+  handle('discovery-project-remove', (async dir => { store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir); store.save(store.configFile, store.config); await discoveryMonitor.projectsChanged(); return store.config.discoveryProjects; }));
 }

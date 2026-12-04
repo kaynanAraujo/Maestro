@@ -54,3 +54,4 @@ html,select{color-scheme:dark}select{background-color:#142238;color:#edf3fa}sele
 @media(max-width:560px){.disc-tools{grid-template-columns:repeat(2,minmax(0,1fr))}.disc-skipped li{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 #discSearch{flex:1 1 220px;min-width:0}
+.disc-monitor{margin:12px 0 18px;padding:16px}.disc-monitor label{font-weight:700;display:inline-flex;align-items:center;gap:8px}.disc-monitor label input{width:auto}.disc-monitor>span{display:inline-block;margin-left:14px}.disc-monitor p{margin:8px 0;color:var(--muted)}.disc-monitor ul{list-style:none;padding:0;margin:8px 0;max-height:180px;overflow:auto}.disc-monitor li{display:flex;flex-direction:column;gap:3px;padding:6px 0;border-top:1px solid var(--edge)}

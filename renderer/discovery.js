@@ -8,6 +8,19 @@
   const typeName = id => TYPES.find(t => t[0] === id)?.[2] || id;
   const base = p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
   let result = null, projects = [], scanning = false, toolFilter = '', projectRevision = 0;
+  function renderMonitor(state) {
+    $('discMonitorEnabled').checked = state.enabled;
+    const labels = { off: 'Desativado', scanning: 'Verificando fontes…', ready: `Ativo · ${state.watchers} pastas observadas`, incomplete: 'Varredura incompleta; baseline preservada. Verifique os caminhos ignorados na varredura manual.' };
+    $('discMonitorStatus').textContent = labels[state.status] || 'Indisponível';
+    const history = $('discMonitorHistory'); history.replaceChildren();
+    $('discMonitorTitle').textContent = `Histórico de mudanças (${state.history.length})`;
+    for (const change of state.history) {
+      const action = { added: 'Adicionado', modified: 'Modificado', removed: 'Removido' }[change.type] || 'Mudança';
+      const li = node('li'); li.append(node('strong', `${action}: ${change.item.name}`), node('span', `${toolName(change.item.tool)} · ${change.item.path} · ${new Date(change.at).toLocaleString('pt-BR')}`, 'disc-path'));
+      history.append(li);
+    }
+    if (!state.history.length) history.append(node('li', 'Nenhuma mudança registrada.', 'disc-muted'));
+  }
 
   const status = (text, error = false) => { const box = $('discStatus'); box.textContent = text; box.classList.toggle('error', error); };
   const inventory = () => (result?.items || []).filter(i => i.type !== 'tool');
@@ -98,8 +111,10 @@
   $('discScan').onclick = scan;
   $('discCancel').onclick = () => action(async () => { if (await call('discoveryCancel')) status('Cancelando…'); });
   $('discAddProject').onclick = () => action(async () => { const before = projects.length; projects = await call('discoveryProjectAdd'); if (projects.length > before) { projectRevision++; status('Projeto autorizado. Varra de novo para incluí-lo.'); } renderProjects(); });
+  $('discMonitorEnabled').onchange = () => action(async () => { try { renderMonitor(await call('discoveryMonitorSet', $('discMonitorEnabled').checked)); } catch (e) { renderMonitor(await call('discoveryMonitorState')); throw e; } });
+  window.maestro.onDiscoveryMonitor(renderMonitor);
   $('discSearch').oninput = renderRows;
   for (const id of ['discType', 'discScope', 'discProject']) $(id).onchange = renderRows;
   $('discTool').onchange = () => { toolFilter = $('discTool').value; renderTools(); renderRows(); };
-  document.querySelector('nav button[data-view="discovery"]').addEventListener('click', () => action(async () => { projects = (await call('config')).discoveryProjects || []; render(); }));
+  document.querySelector('nav button[data-view="discovery"]').addEventListener('click', () => action(async () => { projects = (await call('config')).discoveryProjects || []; renderMonitor(await call('discoveryMonitorState')); render(); }));
 })();
