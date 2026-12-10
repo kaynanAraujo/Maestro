@@ -10,19 +10,21 @@ const YAML = require('yaml');
 const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, entries: 500, items: 10000, projects: 50, ms: 15000 });
 const SCOPES = Object.freeze(['global', 'project']);
 // Suba ao mudar o formato da entrada ou o comportamento de qualquer parser: cache de outra versão é descartado inteiro.
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const label = v => (typeof v === 'string' && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) ? v : null);
+const safeDescription = v => { const text = label(v); return text && !/(?:https?:\/\/|\b(?:password|secret|token|api[-_ ]?key|credential|bearer)\b|sk-[\w-]{10,})/i.test(text) ? text : null; };
 
 // Extratores devolvem só metadados não sensíveis (nome, versão, nomes de servidores). Valores nunca saem daqui.
 function frontmatter(buf) {
   const m = buf.subarray(0, 64 * 1024).toString('utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!m) return {};
-  try { const y = YAML.parse(m[1], { maxAliasCount: 0 }) || {}; return { name: label(y.name), version: label(y.version == null ? null : String(y.version)) }; } catch { return {}; }
+  try { const y = YAML.parse(m[1], { maxAliasCount: 0 }) || {}; return { name: label(y.name), version: label(y.version == null ? null : String(y.version)), description: safeDescription(y.description) }; } catch { return {}; }
 }
 const names = list => [...new Set(list)].filter(n => /^[\w.@-]{1,120}$/.test(n)).slice(0, DISCOVERY_LIMITS.entries);
 const mcpChildren = value => names(value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []).map(name => ({ type: 'mcp', name }));
 const PARSERS = {
   frontmatter: buf => ({ meta: frontmatter(buf) }),
+  manifestJson: buf => { try { const j = JSON.parse(buf.toString('utf8')); return { meta: { name: label(j?.name), version: label(j?.version == null ? null : String(j.version)), description: safeDescription(j?.description) } }; } catch { return { error: 'invalid-json' }; } },
   mcpJson: buf => { try { return { children: mcpChildren(JSON.parse(buf.toString('utf8'))?.mcpServers) }; } catch { return { error: 'invalid-json' }; } },
   vscodeMcp: buf => { try { return { children: mcpChildren(JSON.parse(buf.toString('utf8'))?.servers) }; } catch { return { error: 'invalid-json' }; } },
   opencodeJson: buf => { try { return { children: mcpChildren(JSON.parse(buf.toString('utf8'))?.mcp) }; } catch { return { error: 'invalid-json' }; } },
@@ -87,6 +89,9 @@ const ADAPTERS = Object.freeze([
 ]);
 
 const norm = p => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+const SKIP_DIRS = new Set(['$recycle.bin', 'system volume information', 'windows', 'program files', 'program files (x86)', 'programdata', 'node_modules', '.git', 'dist', 'build', 'target', '.venv', 'venv', '__pycache__', 'cache', 'caches', 'temp', 'tmp']);
+const SOURCE_DIRS = { '.claude': 'claude-code', '.codex': 'codex', '.cursor': 'cursor', '.gemini': 'gemini-cli', '.opencode': 'opencode', '.vscode': 'vscode', '.github': 'vscode', '.copilot': 'vscode' };
+const TYPES = new Set(['skill', 'agent', 'mcp', 'plugin', 'command']);
 const fail = code => Object.assign(Error(code), { code });
 const aborted = signal => { if (signal?.aborted) throw fail('cancelled'); };
 
@@ -101,26 +106,26 @@ async function validateProject(dir, home = os.homedir()) {
 }
 
 class DiscoveryEngine {
-  constructor({ home = os.homedir(), adapters = ADAPTERS, limits = {}, cache = null } = {}) {
+  constructor({ home = os.homedir(), adapters = ADAPTERS, limits = {}, cache = null, onProgress = () => {} } = {}) {
     this.home = home; this.adapters = adapters; this.limits = Object.freeze({ ...DISCOVERY_LIMITS, ...limits });
     this.cache = cache?.version === CACHE_VERSION && cache.files && typeof cache.files === 'object' && !Array.isArray(cache.files) ? cache : { version: CACHE_VERSION, files: {} };
-    this.controller = null;
+    this.controller = null; this.onProgress = onProgress;
   }
   cancel() { this.controller?.abort(); return !!this.controller; }
 
-  async scan({ tools = this.adapters.map(a => a.id), scopes = SCOPES, projects = [] } = {}) {
+  async scan({ tools = this.adapters.map(a => a.id), scopes = SCOPES, projects = [], mode = 'known', roots = [] } = {}) {
     if (this.controller) throw Error('Descoberta já em andamento.');
     const controller = this.controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.limits.ms);
+    const timer = setTimeout(() => controller.abort(), mode === 'complete' ? Math.max(this.limits.ms, 120000) : this.limits.ms);
     const run = { items: [], skipped: [], seen: new Set(), twins: new Map(), files: 0, bytes: 0, cached: 0, signal: controller.signal, nextCache: {} };
-    const result = cancelled => ({ scannedAt: new Date().toISOString(), cancelled, items: run.items, skipped: run.skipped, stats: { files: run.files, bytes: run.bytes, cached: run.cached } });
+    const result = cancelled => ({ scannedAt: new Date().toISOString(), cancelled, items: run.items, skipped: run.skipped, stats: { files: run.files, bytes: run.bytes, cached: run.cached, ...(mode === 'known' ? {} : { directories: run.directories || 0 }) }, ...(mode === 'known' ? {} : { partial: cancelled || run.skipped.length > 0 }) });
     try {
       const valid = [];
       if (scopes.includes('project')) for (const dir of projects.slice(0, this.limits.projects)) {
         try { valid.push(await validateProject(dir, this.home)); }
         catch (e) { run.skipped.push({ path: String(dir).slice(0, 1024), reason: e.code === 'ENOENT' ? 'missing' : 'unsafe-project' }); }
       }
-      for (const adapter of this.adapters.filter(a => tools.includes(a.id))) {
+      for (const adapter of (mode === 'custom' ? [] : this.adapters.filter(a => tools.includes(a.id)))) {
         const targets = [];
         if (scopes.includes('global')) targets.push(...adapter.global(this.home).map(t => ({ ...t, scope: 'global', project: null })));
         for (const p of valid) targets.push(...adapter.project(p).map(t => ({ ...t, scope: 'project', project: p })));
@@ -131,12 +136,103 @@ class DiscoveryEngine {
           run.items.splice(start, 0, { id: `${adapter.id}:tool`, tool: adapter.id, type: 'tool', scope: 'global', project: null, name: adapter.tool, path: null, version: null, sha256: null, size: null });
         }
       }
+      if (mode !== 'known') {
+        const treeRoots = mode === 'complete' ? await this.driveRoots(run) : mode === 'custom' ? roots : [this.home, ...valid, ...roots];
+        await this.scanTrees(treeRoots, valid, tools, run, mode);
+        const identities = new Map(), hashes = new Map();
+        for (const item of run.items) {
+          if (!TYPES.has(item.type)) continue;
+          const identity = `${item.type}\0${item.name.toLowerCase()}`;
+          const hash = `${item.type}\0${item.sha256}\0${['mcp', 'plugin'].includes(item.type) ? item.name : ''}`;
+          if (hashes.has(hash)) { item.duplicateOf = hashes.get(hash); item.duplicateBasis = 'hash'; }
+          else if (identities.has(identity)) { item.duplicateOf = identities.get(identity); item.duplicateBasis = 'identity'; }
+          if (!identities.has(identity)) identities.set(identity, item.id);
+          if (!hashes.has(hash)) hashes.set(hash, item.id);
+        }
+        for (const item of run.items) if (TYPES.has(item.type)) this.describe(item, run.nextCache);
+      }
       this.cache = { version: CACHE_VERSION, files: run.nextCache };
       return result(false);
     } catch (e) {
       if (e.code !== 'cancelled') throw e;
       return result(true); // parcial; o cache anterior é mantido
     } finally { clearTimeout(timer); this.controller = null; }
+  }
+
+  async driveRoots(run) {
+    if (process.platform !== 'win32') return [path.parse(this.home).root];
+    const roots = [];
+    for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+      aborted(run.signal);
+      const root = `${letter}:\\`;
+      try { if ((await fsp.lstat(root)).isDirectory()) roots.push(root); }
+      catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENODEV') run.skipped.push({ path: root, reason: e.code || 'error' }); }
+    }
+    return roots;
+  }
+
+  // Caminha somente por diretórios reais; só abre manifestos e documentos candidatos.
+  async scanTrees(roots, projects, tools, run, mode) {
+    const queue = roots.map(root => ({ dir: path.resolve(root), depth: 0 }));
+    const visited = new Set();
+    let directories = 0;
+    const maxDepth = mode === 'complete' ? 9 : 6;
+    const maxDirectories = mode === 'complete' ? 100000 : 12000;
+    for (let cursor = 0; cursor < queue.length; cursor++) {
+      aborted(run.signal);
+      const { dir, depth } = queue[cursor];
+      if (visited.has(norm(dir))) continue;
+      visited.add(norm(dir));
+      if (!await this.safeDir(dir, run)) continue;
+      run.directories = ++directories;
+      if (directories > maxDirectories) { run.skipped.push({ path: dir, reason: 'directory-limit' }); break; }
+      if (directories % 100 === 0) this.onProgress({ directories, files: run.files, cached: run.cached, items: run.items.length, current: dir });
+      let entries;
+      try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
+      catch (e) { run.skipped.push({ path: dir, reason: e.code || 'error' }); continue; }
+      if (entries.length > this.limits.entries) { run.skipped.push({ path: dir, reason: 'too-many-entries' }); continue; }
+      const parts = dir.toLowerCase().split(/[\\/]+/);
+      const source = [...parts].reverse().map(p => SOURCE_DIRS[p]).find(Boolean) || 'unknown';
+      const scopeProject = projects.find(p => norm(dir) === norm(p) || norm(dir).startsWith(norm(p) + path.sep)) || null;
+      const target = { scope: scopeProject ? 'project' : 'global', project: scopeProject };
+      for (const entry of entries) {
+        aborted(run.signal);
+        const child = path.join(dir, entry.name), lower = entry.name.toLowerCase();
+        if (entry.isDirectory()) {
+          if (depth < maxDepth && (!SKIP_DIRS.has(lower) || (lower === 'cache' && parts.includes('plugins'))) && !lower.startsWith('.cache')) {
+            if (queue.length < maxDirectories) queue.push({ dir: child, depth: depth + 1 });
+            else if (!run.skipped.some(s => s.reason === 'directory-limit')) run.skipped.push({ path: child, reason: 'directory-limit' });
+          }
+          continue;
+        }
+        if (entry.isSymbolicLink()) { run.skipped.push({ path: child, reason: 'link' }); continue; }
+        if (!entry.isFile() || (source !== 'unknown' && !tools.includes(source))) continue;
+        const parent = path.basename(dir).toLowerCase();
+        let type, parser;
+        if (lower === 'skill.md') { type = 'skill'; parser = 'frontmatter'; }
+        else if (parent === 'agents' && /(?:\.agent)?\.md$/.test(lower)) { type = 'agent'; parser = 'frontmatter'; }
+        else if ((parent === 'commands' || parent === 'prompts') && /(?:\.prompt)?\.md$/.test(lower)) { type = 'command'; parser = 'frontmatter'; }
+        else if (parts.includes('plugins') && (lower === 'plugin.json' || lower === 'package.json')) { type = 'plugin'; parser = 'manifestJson'; }
+        else if (lower === '.mcp.json' || lower === 'mcp.json') { type = 'config'; parser = source === 'vscode' ? 'vscodeMcp' : 'mcpJson'; }
+        if (!type) continue;
+        const adapter = { id: source, tool: source };
+        await this.addFile(adapter, target, child, type, parser, run, type === 'skill' ? path.basename(dir) : path.basename(entry.name, path.extname(entry.name)));
+      }
+      if (run.files >= this.limits.files || run.items.length >= this.limits.items) { run.skipped.push({ path: dir, reason: 'limit' }); break; }
+    }
+    this.onProgress({ directories, files: run.files, cached: run.cached, items: run.items.length, done: true });
+  }
+
+  describe(item, nextCache) {
+    const meta = nextCache[norm(item.path)] || null;
+    const category = { skill: 'Skill', agent: 'Agente', mcp: 'Integração MCP', plugin: 'Plugin', command: 'Comando' }[item.type];
+    const description = safeDescription(meta?.meta?.description);
+    item.origin = item.tool;
+    item.compatibility = item.tool === 'unknown' ? item.type === 'skill' ? 'probable' : 'unknown' : 'proven';
+    item.status = item.duplicateOf ? 'duplicate' : item.tool === 'unknown' || item.path.toLowerCase().split(/[\\/]+/).includes('cache') ? 'stored' : 'installed';
+    item.confidence = item.tool === 'unknown' ? item.type === 'skill' ? 'medium' : 'low' : 'high';
+    item.modifiedAt = meta?.mtimeMs ? new Date(meta.mtimeMs).toISOString() : null;
+    item.description = { purpose: description || `${category} ${item.name}.`, whenToUse: description ? 'Quando a finalidade descrita for necessária.' : 'Quando este recurso for pertinente à tarefa.', category, features: [{ skill: 'Instruções de tarefa', agent: 'Papel de agente', mcp: 'Servidor MCP configurado', plugin: 'Extensão declarada', command: 'Comando reutilizável' }[item.type]], source: description ? 'metadata' : 'inferred' };
   }
 
   // A base precisa ser diretório real; link em qualquer ancestral (realpath diferente) bloqueia o alvo inteiro.
@@ -153,8 +249,11 @@ class DiscoveryEngine {
     for (const [rel, type, opt] of target.dirs || []) {
       const dir = path.join(target.base, rel);
       if (!(await this.safeDir(dir, run))) continue;
+      let children;
+      try { children = await fsp.readdir(dir, { withFileTypes: true }); }
+      catch (e) { run.skipped.push({ path: dir, reason: e.code || 'error' }); continue; }
       let entries = 0;
-      for await (const entry of await fsp.opendir(dir)) {
+      for (const entry of children) {
         aborted(run.signal);
         if (++entries > this.limits.entries) { run.skipped.push({ path: dir, reason: 'too-many-entries' }); break; }
         const child = path.join(dir, entry.name);

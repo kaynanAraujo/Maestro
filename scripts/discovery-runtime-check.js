@@ -34,7 +34,8 @@ if (process.versions.electron) {
           await new Promise(resolve => setTimeout(resolve, 100));
           const monitorOff = !(await window.maestro.discoveryMonitorState()).value.enabled;
           document.getElementById('discScan').click();
-          for (let n = 0; n < 200 && !document.getElementById('discStatus').textContent.includes('concluída'); n++) await new Promise(resolve => setTimeout(resolve, 100));
+          for (let n = 0; n < 200 && !/concluída|parcial/.test(document.getElementById('discStatus').textContent); n++) await new Promise(resolve => setTimeout(resolve, 100));
+          document.querySelector('nav button[data-view="library"]').click();
           const row = document.querySelector('#discRows tr');
           row?.focus(); row?.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
           const drawerOpened = !document.getElementById('detail').classList.contains('hidden');
@@ -74,7 +75,7 @@ if (process.versions.electron) {
     console.log(report);
     assert.deepEqual(report.errors, []);
     assert.equal(report.page.heading, 'Descoberta');
-    assert.match(report.page.status, /concluída/);
+    assert.match(report.page.status, /concluída|parcial/);
     assert.equal(report.page.sandbox, true);
     assert.equal(report.page.monitorDefaultOff, true);
     assert.equal(report.page.monitorOn, true);

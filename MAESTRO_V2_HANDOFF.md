@@ -1,0 +1,117 @@
+# Maestro V2 — Etapa 01: handoff para Claude Code
+
+## Escopo entregue
+
+- O núcleo de descoberta existente foi estendido; instalação, execução, Shield e layout atual permanecem nos seus fluxos anteriores.
+- A interface atual expõe modos **rápido**, **incremental**, **personalizado** e **completo**. O completo exige confirmação explícita e sonda as letras de unidade acessíveis no Windows. Rápido e incremental percorrem pasta pessoal, projetos autorizados e pastas personalizadas; o incremental reutiliza o cache do mesmo modo que o rápido. Personalizado percorre apenas as pastas escolhidas no diálogo nativo.
+- Reconhecimento passivo por `SKILL.md`, documentos nas pastas `agents`, `commands` e `prompts`, manifestos `plugin.json`/`package.json` sob `plugins` e configurações `mcp.json`/`.mcp.json`. Os adapters existentes continuam reconhecendo as fontes oficiais.
+- Origem, compatibilidade, status, confiança, data de alteração e descrição são adicionados a Skills, agentes, MCPs, plugins e comandos dos modos V2. Correções manuais são persistidas no arquivo de configuração e identificadas como manuais.
+- O monitor opcional mantém `fs.watch` para fontes conhecidas e reconcilia periodicamente a pasta pessoal, projetos e pastas personalizadas. Não inicia automaticamente quando desativado.
+
+## Contratos para a interface
+
+`window.maestro.discoveryGlobalScan({ mode, tools, scopes })` retorna `{ scannedAt, cancelled, partial, items, skipped, stats }`. `mode`: `fast | incremental | custom | complete`. `tools`: IDs dos seis adapters existentes. `scopes`: `global | project`. `partial` indica qualquer caminho ignorado; a interface deve mostrar o motivo em `skipped`. `stats`: `files` (lidos nesta execução), `bytes`, `cached`, `directories`. Resultado cancelado é parcial e não substitui o cache ou o inventário anterior.
+
+Cada `item` mantém `id`, `tool`, `type`, `scope`, `project`, `name`, `path`, `version`, `sha256` e `size`. Recursos V2 acrescentam `origin`, `compatibility` (`proven | probable | unknown`), `status` (`installed | active | stored | duplicate | incompatible`), `confidence` (`high | medium | low`), `modifiedAt` (ISO ou `null`) e `description: { purpose, whenToUse, category, features, source }`. `source` é `metadata`, `inferred` ou `manual`. `duplicateOf` e `duplicateBasis` (`hash | identity`) aparecem em cópias; caminhos repetidos não criam uma segunda linha. `active` e `incompatible` só são selecionados por correção manual nesta etapa, pois o disco não fornece prova geral desses estados. Itens antigos de tipo `config` e `tool` continuam no inventário, sem os novos campos.
+
+`window.maestro.onDiscoveryProgress(callback)` entrega `{ directories, files, cached, items, current?, done? }`. O canal só informa progresso; não é inventário definitivo. `discoveryCancel()` cancela a operação corrente. `discoveryRootAdd()` abre seletor nativo e retorna a lista de pastas; `discoveryRootRemove(path)` remove uma pasta dessa lista. `discoveryClassify(id, correction)` exige um ID da última varredura e `{ type, origin, compatibility, status, purpose, whenToUse, category }`; o schema IPC limita valores e tamanhos. A UI usa `textContent` para todo texto encontrado em disco. Os canais `discoveryScan` e de projetos/monitor anteriores continuam disponíveis.
+
+Dados persistentes: `descoberta-cache.json` versão 3 guarda SHA-256, metadados extraídos e carimbos de arquivo, indexados por caminho; cache de versão anterior é refeito. `configuracoes.json` recebe `discoveryRoots` e `discoveryOverrides`, sem alterar as chaves anteriores. As correções são indexadas por ID estável da descoberta. `descoberta-monitor.json` mantém o contrato anterior de baseline e histórico; o monitor reconcilia os recursos novos sem persistir descrições.
+
+## Segurança e limites reais
+
+- O scanner não executa conteúdo encontrado, não chama rede e não abre arquivos de credenciais deliberadamente. Lê somente arquivos candidatos, sem seguir links/junctions; hardlinks são recusados. Falhas de acesso e arquivos inválidos geram `skipped`.
+- Limites padrão: 2.000 arquivos, 64 MiB lidos, 8 MiB por arquivo, 500 entradas por pasta, 10.000 itens e 15 s; modo completo permite até 120 s. Caminhada V2: profundidade 6 em rápido/incremental/personalizado ou 9 em completo, até 12.000 ou 100.000 pastas. Diretórios de sistema, build, dependências e cache genérico são evitados. Esses limites e permissões podem tornar uma varredura parcial; **completo não garante inventário exaustivo do disco**.
+- Descrições são extraídas apenas de metadados curtos ou inferidas de tipo/nome. Metadados com sinais comuns de credenciais ou URL são descartados, mas texto arbitrário em manifestos não tem prova absoluta de ausência de segredos. A opção de IA externa não foi ativada; nenhum conteúdo local é transmitido.
+- A compatibilidade `proven` indica formato em pasta reconhecida, não segurança ou aprovação pelo Shield. Recurso fora da pasta reconhecida pode ser `probable` por estrutura. Cópias por nome podem ser variantes legítimas; `duplicateBasis` permite distinguir identidade de hash.
+- O monitor falha fechado se uma reconciliação tiver caminhos ignorados; a baseline anterior é preservada. Pastas personalizadas novas dependem da reconciliação periódica para detecção, pois `fs.watch` cobre somente fontes conhecidas.
+- A verificação real do Electron ficou bloqueada pela ACL local de `node_modules/electron/dist`: o AppContainer não tem leitura para `ALL APPLICATION PACKAGES`. Não alteramos a ACL. Distribuição continua sujeita à assinatura Authenticode documentada em `SECURITY-P0.md`.
+
+## Validação executada em 2026-12-08
+
+- `node --test`: **140 testes, 140 passaram, 0 falharam**. Inclui múltiplos caminhos, duplicatas, permissões negadas, link/junction, manifestos inválidos, alteração/cache, cancelamento e regressão do monitor.
+- `node scripts/lint.js`: **Sintaxe verificada em 30 arquivos JavaScript**. `npm run lint` foi impedido pela política PowerShell que bloqueia `npm.ps1`; o script de lint foi executado diretamente.
+- `git diff --check`: sem erros após normalização dos arquivos.
+- `node scripts/discovery-runtime-check.js`: bloqueado pela ACL de Electron acima, antes de carregar a interface.
+- Benchmark isolado do fluxo legado, 2.000 itens: antes **1.295 ms / 875 ms CPU / 74 MiB RSS** frio e **81 ms / 94 ms CPU / 74 MiB RSS** quente; depois **1.167 ms / 796 ms CPU / 74 MiB RSS** frio e **67 ms / 78 ms CPU / 74 MiB RSS** quente. Uma execução intermediária pós-mudança foi mais lenta (1.668 ms frio, 196 ms quente), indicando variação do ambiente. Modo V2 em árvore com 500 itens: **450 ms / 376 ms CPU / 77 MiB RSS** frio e **208 ms / 218 ms CPU / 78 MiB RSS** quente. Topologias diferentes não permitem atribuir a diferença só ao código.
+
+## Para o redesign
+
+Consuma os contratos acima sem acoplar o layout ao mecanismo de varredura. Preserve indicação de resultado parcial, confirmação explícita do modo completo, origem da descrição e correção manual. Nenhum redesign foi feito nesta etapa.
+
+# Etapa 02 — redesign premium (Claude Code, 2026-12-08)
+
+## Autorização de escopo
+
+O redesign da Etapa 02 foi **solicitado explicitamente pelo proprietário do projeto** (registrado em 2026-12-09). As **Etapas do Maestro V2** (01 = descoberta global, 02 = redesign, 03 = backend pendente) são uma numeração própria, distinta das **fases do roadmap** em `CLAUDE.md`. O fato de “Redesign e animações” ser a fase 9 do roadmap não invalida esta etapa. Nenhuma outra fase do roadmap foi alterada por essa autorização.
+
+## O que mudou
+
+Somente `renderer/` (HTML, CSS, `discovery.js` e pequenas ligações em `app.js`), `test/discovery-ui.test.js` e uma linha de `scripts/discovery-runtime-check.js`. Processo principal, preload, IPC, schemas e CSP intactos; nenhuma dependência nova.
+
+- **Identidade:** fundo `#080808`, superfícies `#131313`, texto `#F2F2ED`. Cada elemento recebe `data-ident` (`claude`, `codex`, `shared`, `other`) e herda o gradiente metálico correspondente: trilho vertical nas linhas, chips, filtros, painel de detalhes, botão primário. Compartilhado = mesmo tipo e nome em mais de uma ferramenta (azul Maestro). Cursor, Gemini CLI, OpenCode e VS Code usam azul-aço neutro (`other`). A tela de Skills e o diálogo de adicionar usam a identidade do Claude Code.
+- **Navegação:** barra lateral com ícones SVG; vira barra superior abaixo de 760 px. Novas telas **Visão geral** (padrão) e **Biblioteca**; a Descoberta virou central de varredura.
+- **Visão geral:** total, Skills, agentes, Claude Code, Codex e compartilhados; barra proporcional por ferramenta; estado do escaneamento e do monitor; alertas (erros de leitura de skills, varredura parcial, incompatíveis, duplicatas, baixa confiança, bloqueio de instalação); últimas descobertas (novos da sessão + histórico do monitor); últimas instalações (`installHistory`); atalhos.
+- **Biblioteca:** busca instantânea (nome, finalidade, caminho); filtros por ferramenta, tipo, categoria, origem, estado, escopo e projeto; visualização compacta ou detalhada; painel de detalhes com finalidade, quando utilizar, compatibilidade (com o texto “indica formato reconhecido, não instalação efetiva”), estado no disco, confiança, origem da descrição, caminho, versão e correção manual com rótulos em português. Paginação de 150 linhas em vez de virtualização (DOM limitado; ver `shortcut:` em `discovery.js`).
+- **Descoberta:** quatro modos como opções explicadas; personalizada exige pasta; completa pede confirmação. Progresso real (pastas, arquivos, cache, itens, caminho atual), cancelamento, novos recursos desde a varredura anterior, caminhos inacessíveis, histórico de varreduras da sessão e monitor. Aviso de inventário parcial aparece na Descoberta, Biblioteca e Visão geral. Cancelamento mantém o inventário anterior.
+- **Movimento:** 150–300 ms, só `transform`/`opacity` nas transições; troca de tela, painel, diálogo, formulário de correção, toast e hover metálico. A única animação contínua é a barra de progresso, visível só durante varredura ou instalação. `prefers-reduced-motion` desliga tudo.
+
+## Validação
+
+- `node --test`: **141/141** (140 anteriores + 1 novo cobrindo parcial, cancelamento, novos, identidade compartilhada, paginação e o texto de compatibilidade).
+- `node scripts/lint.js`: sintaxe verificada em 30 arquivos. `git diff --check`: limpo.
+- `node scripts/discovery-runtime-check.js`: **aprovado com Electron real** (sandbox ativo, monitor liga/desliga, varredura, detalhe por teclado, foco devolvido, controles dentro de 444 px).
+- Electron real com dados reais (appData isolado, pasta real de skills só leitura, varredura rápida da pasta pessoal; 1.213 itens, 81 caminhos ignorados), antes × depois: DOM 9.456 → 2.644 nós; seis filtragens 79–80 ms → 28–33 ms; conjunto de trabalho após varredura 601–647 → 488–546 MiB; CPU ociosa ≈0% nos dois; heap do renderer 10 MiB nos dois; varredura (clique até status final, inclui o motor no processo principal) 1,82–2,12 s antes e 1,70–4,13 s depois em execuções seguidas; a variação não foi isolada e a animação de progresso já usa só `transform`. Capturas em 1440, 1024, 900 e 460 px sem overflow horizontal.
+
+## Pendências reais
+
+- Descrições: `label()` em `main/discovery.js` descarta descrições com mais de 200 caracteres, então a maioria das skills reais aparece com descrição inferida (“Skill nome.”). Metadados aproveitados ficam no idioma original; não há tradução sem serviço externo autorizado.
+- Histórico de varreduras e “novos recursos” valem para a sessão; persistência exige canal novo no processo principal.
+- A Visão geral só mostra o inventário depois de uma varredura manual; não há varredura automática ao abrir.
+- Build de distribuição não executado: `npm run dist` exige assinatura Authenticode (bloqueio em `SECURITY-P0.md`).
+
+# Etapa 02 — fechamento e validação (Claude Code, 2026-12-09)
+
+## Correções de interface (só `renderer/`)
+
+- Abaixo de 760 px o menu rolava na horizontal com a barra oculta: só 294 de 848 px visíveis. Agora quebra em linhas; os 8 itens ficam visíveis.
+- `--faint` de `#7c7c76` para `#82827c` (texto auxiliar dos cards tinha contraste 4,43:1).
+- Rodapé: faltava o espaço antes de “· vX.Y.Z” (`footer` é flex).
+- Status da varredura dizia “1 arquivos lidos”.
+
+## Verificado em Electron real com dados reais
+
+appData isolado; pasta real de skills somente leitura; 1.229 itens e 81 caminhos ignorados. Sem erros de console. Atalhos da Visão geral, diálogo Adicionar (abrir/fechar), progresso, busca, os sete filtros (linhas conferem com o valor escolhido; o de projeto não tinha opções), chip de ferramenta, paginação, densidade, detalhe por Enter/Escape/clique fora, correção manual, varreduras rápida, incremental e personalizada, cancelamento (inventário mantido), recusa da completa, adicionar/remover pasta e projeto (seletor nativo simulado), busca e detalhe em Skills. Oito telas em 1440, 1024, 900, 760, 460 e 360 px sem overflow horizontal. Contraste de texto sobre fundo sólido sem falhas após a correção (texto sobre gradiente não é medido pelo roteiro). Transições até 200 ms, animações de entrada até 260 ms; com `prefers-reduced-motion`, zero. Identidade: Claude Code laranja, Codex grafite/prata, compartilhado azul, demais azul-aço.
+
+Não exercitado: varredura completa de fato (só a confirmação recusada), alteração de modo de skill, perfis, restauração, atualização e instalação (não alterar dados reais).
+
+## Desempenho do escaneamento (variação 1,7–5,1 s)
+
+Motor (`DiscoveryEngine.scan`, modo rápido) chamado direto no Node, 20 CPUs: 1.232 itens, 1.175 arquivos, ~5.355 pastas, 81 ignorados. “Frio/quente” é o cache do Maestro; o cache de disco do Windows não foi esvaziado (exige reboot/administrador).
+
+| Cenário | Tempo |
+| --- | --- |
+| Frio, 8 execuções seguidas | 1,22–1,48 s (mediana 1,30) |
+| Quente, 8 execuções | 0,99–1,11 s (mediana 1,06) |
+| Frio com segunda varredura simultânea | 1,57–3,18 s |
+| Frio com `node --test` em paralelo | 3,03–3,68 s |
+| Patamar lento sem concorrência minha (após alguns segundos de varreduras seguidas) | frio 2,6–2,8 s; quente 2,1–2,4 s |
+
+Na interface (clique até o status final): 1,84 s.
+
+**O que está estabelecido:** a variação está no motor/ambiente, não no renderer. O número de itens é constante entre execuções. A leitura de arquivos é ~12% do tempo; no patamar lento o tempo de CPU do processo também dobra (~1,5 s → ~2,7 s), enquanto uma sonda de CPU pura no mesmo processo quase não muda (~120–150 ms). Concorrência por CPU/disco reproduz 3 s ou mais.
+
+**Não estabelecido:** a causa do patamar lento (hipóteses: antivírus nas chamadas de arquivo, escalonamento em núcleos de eficiência, gerenciamento de energia) e os 5,1 s, que não reproduzi (máximo 3,7 s).
+
+## Pendências para a Etapa 03 (Codex, backend — nada disto foi implementado)
+
+1. **Descrições genéricas e descarte de longas:** `label()` em `main/discovery.js:14` recusa texto com mais de 200 caracteres ou com quebra de linha, e `safeDescription` (linha 15) descarta o que contém URL ou palavras como `token`/`secret`. Nos dados reais, 416 de 457 skills (679 de 1.163 recursos com descrição) saem como “Skill nome.”. Sugestão: truncar e normalizar espaços em vez de descartar, com limite próprio para descrição, mantendo o filtro de segredos.
+2. **Tradução para português:** metadados ficam no idioma original. Não enviar conteúdo a serviço externo sem autorização.
+3. **Persistência do inventário:** a Visão geral e a Biblioteca ficam vazias até uma varredura manual a cada abertura. Precisa de canal IPC novo com schema.
+4. **Histórico permanente:** “Varreduras nesta sessão” e “novos recursos” se perdem ao fechar. Definir retenção (sem exclusão automática).
+5. **Descoberta automática:** não há varredura ao abrir; o monitor é opcional e desligado por padrão. Com ele ligado, o CPU do processo principal em uma janela de 3 s variou entre 1,7 s e 0 s em duas execuções (provavelmente conforme a reconciliação inicial cai ou não dentro da janela; não confirmado).
+6. **Virtualização:** a Biblioteca pagina de 150 em 150 (`shortcut:` em `renderer/discovery.js`); depois de muitos “Mostrar mais” o DOM volta a crescer.
+7. **Consumo de memória:** conjunto de trabalho de ~367 MiB ocioso e ~500 MiB após varrer; heap do renderer 10 MiB; processo principal ~200 MiB RSS. O grosso não está no heap JS do renderer; falta perfil por processo.
+8. **Variação no tempo de escaneamento:** ver acima. Medir por fase (caminhada de pastas × `lstat`/`realpath` × leitura × `describe`), repetir com exclusão temporária do antivírus (decisão do usuário) e fora de bateria/economia de energia. `safeDir` faz `lstat` + `realpath` em cada uma das ~5.355 pastas; é o primeiro candidato a otimizar, sem enfraquecer a recusa de junctions.
+
+Observação menor: o alerta de duplicatas conta `duplicateOf` e o filtro “Duplicata” conta `status`; os totais diferiram em 1 (150 × 149).

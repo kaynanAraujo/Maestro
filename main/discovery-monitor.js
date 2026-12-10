@@ -123,7 +123,11 @@ class DiscoveryMonitor {
       const plan = await this.sources(projects);
       await this.bind(plan, generation);
       if (stale()) return;
-      const result = await this.engine.scan({ projects });
+      const roots = [];
+      for (const p of (this.store.config.discoveryRoots || []).slice(0, this.engine.limits.projects)) {
+        try { roots.push(await validateProject(p, this.home)); } catch { /* pasta removida */ }
+      }
+      const result = await this.engine.scan({ projects, roots, mode: 'incremental' });
       if (stale()) return;
       if (incomplete(result)) { this.status = 'incomplete'; return; }
       const current = result.items.filter(i => i.type !== 'tool').map(i => ({ id: i.id, tool: i.tool, type: i.type, scope: i.scope, project: i.project, name: i.name, path: i.path, sha256: i.sha256, version: i.version }));
@@ -139,7 +143,7 @@ class DiscoveryMonitor {
       if (changes.length) {
         await new Promise(resolve => setTimeout(resolve, 300));
         if (stale()) return;
-        const check = await this.engine.scan({ projects });
+        const check = await this.engine.scan({ projects, roots, mode: 'incremental' });
         const confirmed = new Map(check.items.filter(i => i.type !== 'tool').map(i => [identity(i), fingerprint(i)]));
         if (stale()) return;
         if (incomplete(check) || confirmed.size !== now.size || [...now].some(([id, item]) => confirmed.get(id) !== fingerprint(item))) { this.status = 'incomplete'; return; }

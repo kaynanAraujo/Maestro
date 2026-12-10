@@ -82,6 +82,10 @@ const SCHEMAS = Object.freeze({
   'update-install': { args: [], requires: [NETWORK] },
   // Descoberta (P1.1): somente leitura, sem rede. Projetos só entram por diálogo nativo; o renderer não envia caminhos para varrer.
   'discovery-scan': { args: [T.object({ tools: T.list(T.oneOf(['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode']), 6), scopes: T.list(T.oneOf(['global', 'project']), 2) })] },
+  'discovery-global-scan': { args: [T.object({ mode: T.oneOf(['fast', 'incremental', 'complete', 'custom']), tools: T.list(T.oneOf(['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode']), 6), scopes: T.list(T.oneOf(['global', 'project']), 2) })] },
+  'discovery-root-add': { args: [] },
+  'discovery-root-remove': { args: [T.text(1024, { empty: false })] },
+  'discovery-classify': { args: [T.pattern(/^[a-f0-9]{32}$/, 32), T.object({ type: T.oneOf(['skill', 'agent', 'mcp', 'plugin', 'command']), origin: T.oneOf(['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode', 'unknown']), compatibility: T.oneOf(['proven', 'probable', 'unknown']), status: T.oneOf(['installed', 'active', 'stored', 'duplicate', 'incompatible']), purpose: T.text(500), whenToUse: T.text(500), category: T.text(120) })] },
   'discovery-cancel': { args: [] },
   'discovery-project-add': { args: [] },
   'discovery-project-remove': { args: [T.text(1024, { empty: false })] },

@@ -139,12 +139,56 @@ else {
   handle('update-install', (() => updates.install()));
   // Descoberta: cache de hashes em descoberta-cache.json (sem conteúdo); projetos autorizados ficam em config.discoveryProjects.
   const discoveryCache = () => path.join(app.getPath('userData'), 'descoberta-cache.json');
-  const discoveryEngine = () => (discovery ||= new DiscoveryEngine({ cache: (() => { try { return JSON.parse(fs.readFileSync(discoveryCache(), 'utf8')); } catch { return null; } })() }));
+  const discoveryEngine = () => (discovery ||= new DiscoveryEngine({ cache: (() => { try { return JSON.parse(fs.readFileSync(discoveryCache(), 'utf8')); } catch { return null; } })(), onProgress: progress => { if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', progress); } }));
+  let lastDiscoveryItems = new Map();
   handle('discovery-scan', (async ({ tools, scopes }) => {
     const engine = discoveryEngine();
     const result = await engine.scan({ tools, scopes, projects: store.config.discoveryProjects || [] });
     if (!result.cancelled) store.save(discoveryCache(), engine.cache, { backup: false });
     return result;
+  }));
+  handle('discovery-global-scan', (async ({ mode, tools, scopes }) => {
+    const engine = discoveryEngine();
+    const roots = [];
+    for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
+      try { roots.push(await validateProject(root)); } catch { /* pasta removida ou inacessível */ }
+    }
+    const result = await engine.scan({ mode, tools, scopes, projects: store.config.discoveryProjects || [], roots });
+    if (!result.cancelled) {
+      store.save(discoveryCache(), engine.cache, { backup: false });
+      lastDiscoveryItems = new Map(result.items.map(item => [item.id, item]));
+      for (const item of result.items) {
+        const correction = store.config.discoveryOverrides?.[item.id];
+        if (correction && item.type !== 'tool') {
+          try { validateChannel('discovery-classify', [item.id, correction]); }
+          catch { continue; }
+          Object.assign(item, correction, { manual: true, description: { ...item.description, purpose: correction.purpose, whenToUse: correction.whenToUse, category: correction.category, source: 'manual' } });
+        }
+      }
+    }
+    return result;
+  }));
+  handle('discovery-root-add', (async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Escolha uma pasta para a varredura personalizada' });
+    const list = store.config.discoveryRoots || [];
+    if (r.canceled) return list;
+    if (list.length >= DISCOVERY_LIMITS.projects) throw Error('Limite de pastas atingido.');
+    store.config.discoveryRoots = [...new Set([...list, await validateProject(r.filePaths[0])])];
+    store.save(store.configFile, store.config);
+    return store.config.discoveryRoots;
+  }));
+  handle('discovery-root-remove', (dir => {
+    store.config.discoveryRoots = (store.config.discoveryRoots || []).filter(x => x !== dir);
+    store.save(store.configFile, store.config);
+    return store.config.discoveryRoots;
+  }));
+  handle('discovery-classify', ((id, correction) => {
+    if (!lastDiscoveryItems.has(id) || lastDiscoveryItems.get(id).type === 'tool') throw Error('Item não encontrado na última varredura.');
+    const overrides = store.config.discoveryOverrides || {};
+    if (!Object.hasOwn(overrides, id) && Object.keys(overrides).length >= 1000) throw Error('Limite de correções atingido.');
+    store.config.discoveryOverrides = { ...overrides, [id]: correction };
+    store.save(store.configFile, store.config);
+    return true;
   }));
   handle('discovery-cancel', (() => discovery?.cancel() || false));
   handle('discovery-monitor-state', (() => discoveryMonitor.snapshot()));

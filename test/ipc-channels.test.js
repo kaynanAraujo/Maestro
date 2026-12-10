@@ -17,7 +17,10 @@ const VALID = {
   'profile-preview': ['Padrão'], 'profile-manual-commands': ['Padrão'], 'profile-apply': ['Padrão'], 'history': [], 'retention-review': [],
   'restore': ['2026-01-01T00-00-00-000Z-abc123'], 'config': [], 'about': [], 'choose-path': [], 'autostart': [true],
   'network-consent': [false], 'update-state': [], 'update-check': [], 'update-download': [], 'update-install': [],
-  'discovery-scan': [{ tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global'] }], 'discovery-cancel': [], 'discovery-project-add': [], 'discovery-project-remove': ['D:\\projeto'], 'discovery-monitor-state': [], 'discovery-monitor-set': [true]
+  'discovery-scan': [{ tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global'] }],
+  'discovery-global-scan': [{ mode: 'fast', tools: ['codex'], scopes: ['global'] }], 'discovery-root-add': [], 'discovery-root-remove': ['D:\\projeto'],
+  'discovery-classify': ['a'.repeat(32), { type: 'skill', origin: 'codex', compatibility: 'proven', status: 'installed', purpose: 'uso', whenToUse: 'quando', category: 'Geral' }],
+  'discovery-cancel': [], 'discovery-project-add': [], 'discovery-project-remove': ['D:\\projeto'], 'discovery-monitor-state': [], 'discovery-monitor-set': [true]
 };
 const consent = { networkConsent: true };
 const wrongTypes = sample => {

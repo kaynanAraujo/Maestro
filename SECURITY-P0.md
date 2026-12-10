@@ -339,6 +339,20 @@ Na etapa anterior, os 9 restantes eram o `electron` (entregue; fase própria), o
 
 ## Status final
 
+### Maestro V2 — Etapa 02, fechamento (2026-12-09)
+
+Redesign autorizado explicitamente pelo proprietário (Etapas do Maestro V2 são distintas das fases do roadmap). Nesta sessão só `renderer/style.css` e `renderer/discovery.js` mudaram (menu estreito, contraste, rodapé, plural). Backend, preload, IPC, schemas, CSP e dependências intactos; instalação, importação e atualização de Skills seguem bloqueadas. Pendências de backend (Etapa 03) e medições de desempenho em `MAESTRO_V2_HANDOFF.md`.
+
+### Maestro V2 — Etapa 02, redesign (2026-12-08)
+
+Só a interface (`renderer/`) mudou. CSP, preload, canais IPC, schemas e o processo principal ficaram iguais; a UI continua usando apenas `textContent` para dados de disco e não ganhou dependências. Varredura continua manual; a completa ainda pede confirmação. Instalação, importação e atualização de Skills seguem bloqueadas. Electron real validado nesta sessão (`scripts/discovery-runtime-check.js` aprovado): a ACL de `node_modules/electron/dist` não tem entrada para `ALL APPLICATION PACKAGES`, o que só bloqueia processos em AppContainer (sandbox do Codex); nenhuma permissão foi alterada. Regressão: 141/141.
+
+### Maestro V2 — Etapa 01 (2026-12-08)
+
+Descoberta global passiva adicionada sobre o motor P1 existente, sem execução de conteúdo, rede, instalação, push ou deploy. Varredura completa só por confirmação explícita. Resultados parciais, links, acesso negado e limites são expostos em `skipped`; cache cancelado não é publicado. A classificação e as descrições são evidenciadas como metadados, inferência ou correção manual. Contratos, testes, benchmark e limites estão em `MAESTRO_V2_HANDOFF.md`.
+
+Regressão `node --test`: 140/140. A verificação com Electron real não iniciou por ACL local do diretório `node_modules/electron/dist` para AppContainer; nenhuma permissão foi alterada. A limitação de assinatura Authenticode para distribuição continua valendo. As skills locais `verification-before-completion` e `spec-security-review` citadas em `CLAUDE.md` não estavam instaladas nesta sessão; a revisão foi feita pelos testes, inspeção do diff e verificações registradas no handoff.
+
 **P0 fechada para desenvolvimento**, com os riscos aceitos registrados acima. Etapas A e B, revisões e correções da auditoria estão num commit local na branch `p0-electron-45` (sem push).
 
 Condições que continuam valendo:

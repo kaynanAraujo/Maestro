@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 class Element {
   constructor(tag = 'div') {
-    this.tag = tag; this.children = []; this.value = ''; this.textContent = '';
+    this.tag = tag; this.children = []; this.value = ''; this.textContent = ''; this.style = {};
     const classes = new Set();
     this.classList = { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x), toggle: (x, on) => on ? classes.add(x) : classes.delete(x) };
   }
@@ -27,7 +27,7 @@ test('renderer trata metadados como texto, revoga projeto e ignora varredura obs
   const call = async (name) => {
     if (name === 'config') return { discoveryProjects: [item.project] };
     if (name === 'discoveryMonitorState') return { enabled: false, status: 'off', watchers: 0, history: [] };
-    if (name === 'discoveryScan') return new Promise(resolve => { release = () => resolve({ items: [item], skipped: [], stats: { files: 1, cached: 0 }, scannedAt: new Date().toISOString() }); });
+    if (name === 'discoveryGlobalScan') return new Promise(resolve => { release = () => resolve({ items: [item], skipped: [], stats: { files: 1, cached: 0 }, scannedAt: new Date().toISOString() }); });
     if (name === 'discoveryProjectRemove') return [];
     throw Error(name);
   };
@@ -47,6 +47,51 @@ test('renderer trata metadados como texto, revoga projeto e ignora varredura obs
   release(); await stale;
   assert.equal($('discRows').children.length, 0, 'resultado antigo não reaparece');
   assert.match($('discStatus').textContent, /Varra de novo/);
+});
+
+test('biblioteca sinaliza parcial, mantém inventário ao cancelar, mostra novos, identidade compartilhada e pagina', async () => {
+  const elements = new Map(), nav = new Element('button');
+  const $ = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  $('detail').classList.add('hidden');
+  const node = (tag, text, className) => { const el = new Element(tag); if (text !== undefined) el.textContent = String(text); if (className) el.classList.add(className); return el; };
+  const mk = (n, tool = 'claude-code', name = `skill-${n}`) => ({ id: `${tool}-${n}`, tool, type: 'skill', scope: 'global', name, path: `C:\\u\\${tool}\\${n}\\SKILL.md`, sha256: 'b'.repeat(64), size: 1, status: 'installed', compatibility: 'proven', confidence: 'high', origin: tool, description: { purpose: 'Faz algo.', whenToUse: 'Quando precisar.', category: 'Skill', source: 'inferred' } });
+  const many = Array.from({ length: 200 }, (_, n) => mk(n));
+  const scans = [
+    { items: [...many, mk('x', 'codex', 'skill-0')], skipped: [{ path: 'C:\\negado', reason: 'EACCES' }], partial: true, stats: { files: 201, cached: 0 }, scannedAt: new Date().toISOString() },
+    { cancelled: true, partial: true, items: [], skipped: [], stats: { files: 3, cached: 0 } },
+    { items: [...many, mk('x', 'codex', 'skill-0'), mk('novo', 'codex', 'novo')], skipped: [], partial: false, stats: { files: 2, cached: 200 }, scannedAt: new Date().toISOString() }
+  ];
+  let shown;
+  const call = async name => {
+    if (name === 'config') return { discoveryProjects: [] };
+    if (name === 'discoveryMonitorState') return { enabled: false, status: 'off', watchers: 0, history: [] };
+    if (name === 'installHistory') return [];
+    if (name === 'discoveryGlobalScan') return scans.shift();
+    throw Error(name);
+  };
+  const context = { $, node, call, confirm: () => true, showToast: () => {}, showDetails: () => { shown = true; }, closeDetails: () => {}, action: async fn => fn(), document: { querySelector: () => nav }, window: { maestro: { onDiscoveryMonitor: () => {} } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'discovery.js'), 'utf8'), context);
+  await nav.onclick();
+  await $('discScan').onclick();
+  for (const id of ['discPartial', 'libPartial', 'ovPartial']) { assert.equal($(id).classList.contains('hidden'), false, id); assert.match($(id).textContent, /parcial/); }
+  assert.equal($('discRows').children.length, 150, 'DOM limitado por página');
+  assert.equal($('discMore').classList.contains('hidden'), false);
+  $('discMore').onclick();
+  assert.equal($('discRows').children.length, 201);
+  assert.equal($('discRows').children[0]['data-ident'], 'shared', 'mesmo tipo e nome em Claude Code e Codex usa identidade compartilhada');
+  assert.equal($('discRows').children[1]['data-ident'], 'claude');
+  assert.equal($('ovShared').textContent, '2', 'conta os itens com identidade compartilhada, como a barra');
+  await $('discScan').onclick();
+  assert.match($('discStatus').textContent, /cancelada.*mantido/);
+  assert.equal($('discRows').children.length, 201, 'cancelamento não substitui o inventário');
+  assert.equal($('discHistory').children[0]['data-state'], 'cancelled');
+  await $('discScan').onclick();
+  assert.equal($('libPartial').classList.contains('hidden'), true, 'varredura completa remove o aviso');
+  assert.deepEqual($('discNew').children.map(li => li.children[0].textContent), ['novo']);
+  $('discRows').children[1].onclick();
+  assert.ok(shown);
+  const facts = $('detailBody').children.find(c => c.tag === 'dl').children.map(c => c.textContent).join('|');
+  assert.match(facts, /Comprovada\. Indica formato reconhecido, não instalação efetiva/);
 });
 
 test('detalhes restauram foco e isolam os controles atrás do painel', () => {

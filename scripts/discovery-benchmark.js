@@ -34,6 +34,21 @@ async function run() {
         rows.push({ count, pass, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), eventLoopBeats: beats, maxLagMs: Math.round(maxLagMs), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length });
       }
     }
+    const tree = path.join(root, 'v2-tree');
+    for (let i = 0; i < 500; i++) {
+      const dir = path.join(tree, `group-${Math.floor(i / 100)}`, `skill-${i}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: Skill ${i}\n---\n`);
+    }
+    const globalEngine = new DiscoveryEngine({ home: tree, adapters: [] });
+    for (const pass of ['cold', 'warm']) {
+      const start = performance.now(), cpu = process.cpuUsage(), rss = process.memoryUsage().rss;
+      const result = await globalEngine.scan({ mode: 'custom', roots: [tree] });
+      assert.equal(result.cancelled, false); assert.equal(result.partial, false);
+      assert.equal(result.items.length, 500);
+      const used = process.cpuUsage(cpu);
+      rows.push({ count: 500, pass: `v2-${pass}`, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length });
+    }
     console.log(JSON.stringify(rows, null, 2));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
