@@ -81,6 +81,16 @@ test('biblioteca sinaliza parcial, mantém inventário ao cancelar, mostra novos
   assert.equal($('discRows').children[0]['data-ident'], 'shared', 'mesmo tipo e nome em Claude Code e Codex usa identidade compartilhada');
   assert.equal($('discRows').children[1]['data-ident'], 'claude');
   assert.equal($('ovShared').textContent, '2', 'conta os itens com identidade compartilhada, como a barra');
+  $('discSearch').value = 'Codex'; $('discSearch').oninput();
+  assert.equal($('discRows').children.length, 1, 'busca encontra a ferramenta');
+  $('discSearch').value = ''; $('discSearch').oninput();
+  $('discSharedOnly').checked = true; $('discSharedOnly').onchange();
+  assert.equal($('discRows').children.length, 2, 'filtro de compartilhados usa identidade por tipo e nome');
+  $('discSharedOnly').checked = false; $('discSharedOnly').onchange();
+  $('discSort').value = 'name-desc'; $('discSort').onchange();
+  assert.equal($('discRows').children[0].children[0].children[0].textContent, 'skill-99', 'ordenação por nome preserva a paginação');
+  $('discSort').value = ''; $('discSort').onchange();
+  $('discMore').onclick();
   await $('discScan').onclick();
   assert.match($('discStatus').textContent, /cancelada.*mantido/);
   assert.equal($('discRows').children.length, 201, 'cancelamento não substitui o inventário');

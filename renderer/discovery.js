@@ -16,7 +16,7 @@
   const plural = (n, one, many) => `${n.toLocaleString('pt-BR')} ${n === 1 ? one : many}`;
   const when = iso => iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
   let result = null, projects = [], roots = [], scanning = false, toolFilter = '', projectRevision = 0, mode = 'fast', shown = PAGE;
-  let sharedKeys = new Set(), sessionHistory = [], newItems = [], monitorState = null, installs = [];
+  let sharedKeys = new Set(), sessionHistory = [], newItems = [], monitorState = null, installs = [], scanStarted = 0, scanClock = null;
 
   const inventory = () => (result?.items || []).filter(i => i.type !== 'tool');
   const key = i => `${i.type}:${String(i.name).toLocaleLowerCase('pt-BR')}`;
@@ -93,9 +93,14 @@
   function filtered() {
     const q = $('discSearch').value.trim().toLocaleLowerCase('pt-BR'), tool = $('discTool').value, type = $('discType').value, scope = $('discScope').value, project = $('discProject').value;
     const category = $('discCategory').value, origin = $('discOrigin').value, state = $('discStatusFilter').value;
-    return inventory().filter(i => (!tool || i.tool === tool) && (!type || i.type === type) && (!scope || i.scope === scope) && (!project || i.project === project)
+    const items = inventory().filter(i => (!tool || i.tool === tool) && (!type || i.type === type) && (!scope || i.scope === scope) && (!project || i.project === project) && (!$('discSharedOnly').checked || sharedKeys.has(key(i)))
       && (!category || i.description?.category === category) && (!origin || (i.origin || i.tool) === origin) && (!state || i.status === state)
-      && (!q || `${i.name} ${i.path} ${i.description?.purpose || ''}`.toLocaleLowerCase('pt-BR').includes(q)));
+      && (!q || [i.name, i.path, toolName(i.tool), typeName(i.type), i.description?.purpose, i.description?.summary, i.description?.original, i.description?.category, i.description?.whenToUse].filter(Boolean).join(' ').toLocaleLowerCase('pt-BR').includes(q)));
+    const sort = $('discSort').value;
+    if (sort) items.sort((a, b) => sort === 'modified' ? (b.modifiedAt || '').localeCompare(a.modifiedAt || '') || a.name.localeCompare(b.name, 'pt-BR')
+      : sort === 'tool' ? toolName(a.tool).localeCompare(toolName(b.tool), 'pt-BR') || a.name.localeCompare(b.name, 'pt-BR')
+        : sort === 'name-desc' ? b.name.localeCompare(a.name, 'pt-BR') : a.name.localeCompare(b.name, 'pt-BR'));
+    return items;
   }
   function renderRows() {
     const rows = $('discRows'), items = filtered(), empty = $('discEmpty'); rows.replaceChildren();
@@ -118,7 +123,8 @@
     empty.textContent = !result ? (scanning ? 'Varredura em andamento…' : 'Nenhuma varredura nesta sessão. Varra na Descoberta para montar a biblioteca.') : !inventory().length ? 'A varredura não encontrou componentes nas pastas conhecidas. Autorize um projeto para incluir as configurações dele.' : !items.length ? 'Nenhum item corresponde aos filtros. Limpe a busca ou escolha outra ferramenta.' : '';
   }
   function renderPartial() {
-    const skipped = result?.skipped?.length || 0, text = result?.partial ? `Inventário parcial: ${plural(skipped, 'caminho não foi lido', 'caminhos não foram lidos')}. Os totais podem estar incompletos; os motivos estão na Descoberta.` : '';
+    const skipped = result?.skipped?.length || 0, atLimit = result?.skipped?.some(s => s.reason === 'limit') && result?.stats?.files >= 2000;
+    const text = result?.partial ? `Inventário parcial: ${plural(skipped, 'caminho não foi lido', 'caminhos não foram lidos')}${atLimit ? '; o limite de 2.000 arquivos foi atingido' : ''}. Os totais podem estar incompletos; os motivos estão na Descoberta.` : '';
     for (const id of ['discPartial', 'libPartial', 'ovPartial']) { $(id).textContent = text; $(id).classList.toggle('hidden', !text); }
   }
   function renderSkipped() {
@@ -131,10 +137,10 @@
     const list = $('discHistory'), done = sessionHistory.filter(h => !h.cancelled).length; list.replaceChildren();
     for (const h of sessionHistory) {
       const li = node('li'); li.setAttribute('data-state', h.cancelled ? 'cancelled' : h.partial ? 'partial' : 'complete');
-      li.append(node('strong', `${MODES[h.mode]}, ${h.cancelled ? 'cancelada' : h.partial ? 'parcial' : 'concluída'}`), node('span', `${new Date(h.at).toLocaleTimeString('pt-BR')} · ${h.cancelled ? 'inventário anterior mantido' : `${plural(h.items, 'item', 'itens')}, ${plural(h.files, 'arquivo lido', 'arquivos lidos')}, ${h.cached} do cache${h.partial ? `, ${h.skipped} ignorados` : ''}`}`, 'disc-muted'));
+      li.append(node('strong', `${MODES[h.mode] || 'Varredura'}, ${h.cancelled ? 'cancelada' : h.partial ? 'parcial' : 'concluída'}`), node('span', `${when(h.at)}${h.automatic ? ' · automática' : ''} · ${h.cancelled ? 'inventário anterior mantido' : `${plural(h.items, 'item', 'itens')}, ${plural(h.files, 'arquivo lido', 'arquivos lidos')}, ${h.cached} do cache${h.partial ? `, ${h.skipped} ignorados` : ''}`}`, 'disc-muted'));
       list.append(li);
     }
-    if (!sessionHistory.length) list.append(node('li', 'Nenhuma varredura nesta sessão.', 'disc-muted'));
+    if (!sessionHistory.length) list.append(node('li', 'Nenhuma varredura registrada.', 'disc-muted'));
     const fresh = $('discNew'); fresh.replaceChildren();
     $('discNewTitle').textContent = done > 1 ? `Novos desde a varredura anterior (${newItems.length})` : 'Novos recursos';
     for (const i of newItems.slice(0, 50)) {
@@ -147,8 +153,9 @@
   function renderOverview() {
     const all = inventory(), have = !!result;
     const skills = typeof window.maestroSkills === 'function' ? window.maestroSkills() : [];
-    const numbers = [['ovSkills', all.filter(i => i.type === 'skill').length], ['ovAgents', all.filter(i => i.type === 'agent').length], ['ovClaude', all.filter(i => i.tool === 'claude-code').length], ['ovCodex', all.filter(i => i.tool === 'codex').length], ['ovShared', all.filter(i => ident(i) === 'shared').length]];
+    const numbers = [['ovSkills', all.filter(i => i.type === 'skill').length], ['ovAgents', all.filter(i => i.type === 'agent').length], ['ovTools', new Set(all.map(i => i.tool).filter(t => t && t !== 'unknown')).size], ['ovClaude', all.filter(i => i.tool === 'claude-code').length], ['ovCodex', all.filter(i => i.tool === 'codex').length], ['ovShared', all.filter(i => ident(i) === 'shared').length]];
     for (const [id, n] of numbers) $(id).textContent = have ? n.toLocaleString('pt-BR') : '—';
+    $('ovInstallCount').textContent = installs.length.toLocaleString('pt-BR');
     $('ovTotal').textContent = have ? all.length.toLocaleString('pt-BR') : '—';
     $('ovManaged').textContent = `${plural(skills.filter(s => s.mode).length, 'skill gerenciada', 'skills gerenciadas')} pelo Maestro na pasta do Claude Code`;
     const bar = $('ovBar'), legend = $('ovLegend'); bar.replaceChildren(); legend.replaceChildren();
@@ -158,9 +165,9 @@
       const li = node('li'); li.setAttribute('data-ident', id); li.append(node('span', label), node('strong', n.toLocaleString('pt-BR'))); legend.append(li);
     }
     bar.classList.toggle('empty', !have || !all.length);
-    $('ovBarLabel').textContent = have ? `Recursos por ferramenta. Compartilhado: mesmo tipo e nome em mais de uma ferramenta.` : 'Nenhuma varredura nesta sessão. Os números aparecem após a primeira varredura.';
+    $('ovBarLabel').textContent = have ? `Recursos por ferramenta. Compartilhado: mesmo tipo e nome em mais de uma ferramenta.` : 'Nenhum inventário salvo. Os números aparecem após uma varredura.';
     const last = sessionHistory.find(h => !h.cancelled);
-    $('ovScanState').textContent = scanning ? 'Varredura em andamento…' : last ? `${MODES[last.mode]} ${last.partial ? 'parcial' : 'concluída'} às ${new Date(last.at).toLocaleTimeString('pt-BR')}` : 'Nenhuma varredura nesta sessão';
+    $('ovScanState').textContent = scanning ? 'Varredura em andamento…' : last ? `${MODES[last.mode]} ${last.partial ? 'parcial' : 'concluída'} em ${when(last.at)}` : 'Nenhuma varredura registrada';
     $('ovScanDetail').textContent = last ? `${plural(last.files, 'arquivo lido', 'arquivos lidos')}, ${last.cached} do cache, ${plural(last.skipped, 'caminho ignorado', 'caminhos ignorados')}.` : 'A varredura lê só manifestos e documentos candidatos, sem executar nada.';
     $('ovMonitor').textContent = monitorState ? `Monitoramento local ${monitorState.enabled ? 'ativo' : 'desativado'}` : '';
     const alerts = $('ovAlerts'); alerts.replaceChildren();
@@ -174,7 +181,9 @@
     add('info', 'Importação, instalação e atualização de Skills bloqueadas até haver scanner aprovado.');
     const recent = $('ovRecent'); recent.replaceChildren();
     const changes = (monitorState?.history || []).slice(0, 4).map(c => ({ name: c.item.name, tool: c.item.tool, text: `${{ added: 'Adicionado', modified: 'Modificado', removed: 'Removido' }[c.type] || 'Mudança'} em ${when(c.at)}` }));
-    const items = [...newItems.slice(0, 6 - changes.length).map(i => ({ name: i.name, tool: i.tool, text: `novo nesta sessão, ${typeName(i.type)}` })), ...changes];
+    const candidates = newItems.length ? newItems : all.filter(i => i.modifiedAt).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+    $('ovRecentTitle').textContent = newItems.length || changes.length ? 'Últimas descobertas' : 'Recursos atualizados recentemente';
+    const items = [...candidates.slice(0, 6 - changes.length).map(i => ({ name: i.name, tool: i.tool, text: newItems.length ? `novo nesta sessão, ${typeName(i.type)}` : `${typeName(i.type)} · modificado em ${when(i.modifiedAt)}` })), ...changes];
     for (const r of items) { const li = node('li'); li.setAttribute('data-ident', toolIdent(r.tool)); li.append(node('strong', r.name), node('span', `${toolName(r.tool)} · ${r.text}`, 'disc-muted')); recent.append(li); }
     if (!items.length) recent.append(node('li', 'Nenhuma descoberta recente. Varra de novo ou ative o monitoramento local para registrar mudanças.', 'disc-muted'));
     const inst = $('ovInstalls'); inst.replaceChildren();
@@ -193,17 +202,29 @@
     if (sharedKeys.has(key(i))) head.append(chip('Compartilhado', 'shared'));
     body.append(head, node('h1', i.name));
     const d = i.description;
-    if (d) body.append(node('p', d.purpose || '—', 'detail-lede'), node('h2', 'Quando utilizar'), node('p', d.whenToUse || '—'));
+    if (d) {
+      body.append(node('h2', d.source === 'manual' ? 'Finalidade corrigida' : d.source === 'metadata' ? 'Finalidade dos metadados' : 'Finalidade inferida'), node('p', d.purpose || '—', 'detail-lede'), node('h2', 'Indicação de uso'), node('p', d.whenToUse || '—'));
+      if (d.features?.length) body.append(node('h2', 'Funcionalidades'), node('p', d.features.join(' · ')));
+      if (d.original) { const original = node('details', undefined, 'disc-original'); original.append(node('summary', 'Descrição original'), node('p', d.original)); body.append(original); }
+      body.append(node('p', 'Resumo e indicação de uso podem ser inferidos dos metadados; não representam tradução validada.', 'disc-muted'));
+    }
     body.append(node('p', 'Item encontrado no disco. Isto não indica que seja seguro, verificado ou aprovado.', 'disc-note'));
     const dl = node('dl', undefined, 'disc-facts');
     const facts = [['Ferramenta', toolName(i.tool)], ['Escopo', i.scope === 'global' ? 'Global (pasta do usuário)' : `Projeto: ${i.project}`], ['Caminho', i.path], ['Versão', i.version || 'Não declarada']];
     if (d) {
       const installation = { 'deteccao-no-disco': 'Recurso detectado no disco', indeterminada: 'Instalação efetiva indeterminada', backup: 'Backup detectado', cache: 'Cache detectado' }[i.installation] || 'Instalação efetiva indeterminada';
-      facts.push(['Origem', toolName(i.origin)], ['Compatibilidade', `${COMPAT[i.compatibility] || '—'}. Indica formato reconhecido, não instalação efetiva.`], ['Instalação efetiva', installation], ['Estado no disco', STATUS[i.status] || '—'], ['Confiança', CONFIDENCE[i.confidence] || '—'], ['Categoria', d.category || '—'], ['Descrição', SOURCE[d.source] || '—'], ['Modificado', when(i.modifiedAt)]);
+      facts.push(['Origem', toolName(i.origin)], ['Compatibilidade', `${COMPAT[i.compatibility] || '—'}. Indica formato reconhecido, não instalação efetiva.`], ['Instalação efetiva', installation], ['Estado no disco', STATUS[i.status] || '—'], ['Confiança', CONFIDENCE[i.confidence] || '—'], ['Categoria', d.category || '—'], ['Idioma', d.language || 'Não declarado'], ['Descrição', SOURCE[d.source] || '—'], ['Segurança', 'Não avaliada pelo Maestro Shield'], ['Modificado', when(i.modifiedAt)]);
     }
     facts.push(['SHA-256', i.sha256], ['Tamanho', i.size == null ? '—' : `${i.size.toLocaleString('pt-BR')} bytes`]);
     for (const [k, v] of facts) dl.append(node('dt', k), node('dd', v || '—'));
     body.append(dl);
+    const copy = node('div', undefined, 'detail-actions');
+    for (const [label, value] of [['Copiar nome', i.name], ['Copiar caminho', i.path], ['Copiar SHA-256', i.sha256]]) if (value) {
+      const button = node('button', label);
+      button.onclick = () => action(async () => { await window.maestro.copyText(value); showToast(`${label.replace('Copiar', '').trim()} copiado.`); });
+      copy.append(button);
+    }
+    body.append(copy);
     if (d) {
       const edit = node('button', 'Corrigir classificação e descrição');
       edit.onclick = () => {
@@ -237,6 +258,9 @@
 
   function busy(on) {
     scanning = on; $('discScan').disabled = on; $('discCancel').classList.toggle('hidden', !on); $('discProgress').classList.toggle('hidden', !on); $('discLive').classList.toggle('hidden', !on);
+    if (scanClock) clearInterval(scanClock);
+    if (on) { scanStarted = Date.now(); $('liveDuration').textContent = '0 s'; scanClock = typeof setInterval === 'function' ? setInterval(() => { $('liveDuration').textContent = `${Math.floor((Date.now() - scanStarted) / 1000)} s`; }, 1000) : null; }
+    else scanClock = null;
     $('discovery').setAttribute('aria-busy', String(on)); renderOverview();
   }
   async function scan(chosen = mode) {
@@ -257,7 +281,7 @@
           result = r; shown = PAGE;
           const before = new Set((previous?.items || []).map(i => i.id));
           newItems = previous ? inventory().filter(i => !before.has(i.id)) : [];
-          status(`Varredura ${r.partial ? 'parcial' : 'concluída'} às ${new Date(r.scannedAt).toLocaleTimeString('pt-BR')}: ${plural(r.stats.files, 'arquivo lido', 'arquivos lidos')}, ${r.stats.cached} do cache${r.partial ? `, ${r.skipped.length} caminhos ignorados` : ''}.`);
+          status(`Varredura ${r.partial ? 'parcial' : 'concluída'} às ${new Date(r.scannedAt).toLocaleTimeString('pt-BR')}: ${plural(r.stats.files, 'arquivo lido', 'arquivos lidos')}, ${r.stats.cached} do cache, ${Math.floor((Date.now() - scanStarted) / 1000)} s${r.partial ? `, ${r.skipped.length} caminhos ignorados` : ''}.`);
         }
       }
     } catch (e) { status(`A varredura falhou: ${e.message} Tente de novo; se persistir, remova projetos muito grandes.`, true); }
@@ -275,7 +299,7 @@
       indexShared();
     }
     const history = await call('discoveryHistoryLoad').catch(() => []);
-    sessionHistory = history.slice(0, 20).map(entry => ({ at: entry.at, mode: entry.mode, cancelled: entry.cancelled, partial: entry.partial, files: entry.files, cached: entry.cached, items: entry.items, skipped: entry.skipped }));
+    sessionHistory = history.slice(0, 20).map(entry => ({ at: entry.at, mode: entry.mode, cancelled: entry.cancelled, partial: entry.partial, files: entry.files, cached: entry.cached, items: entry.items, skipped: entry.skipped, automatic: entry.automatic }));
     const auto = await call('discoveryAutoScanState').catch(() => ({ enabled: false }));
     $('discAutoScanEnabled').checked = !!auto.enabled;
     renderRoots(); renderMonitor(await call('discoveryMonitorState')); render();
@@ -305,9 +329,25 @@
     status(`Varrendo: ${p.directories} pastas, ${p.files} arquivos lidos, ${p.cached} em cache, ${p.items} itens.`);
   });
   const refilter = () => { shown = PAGE; renderRows(); };
+  $('discSharedOnly').onchange = refilter;
   $('discSearch').oninput = refilter;
-  for (const id of ['discType', 'discScope', 'discProject', 'discCategory', 'discOrigin', 'discStatusFilter']) $(id).onchange = refilter;
+  for (const id of ['discType', 'discScope', 'discProject', 'discCategory', 'discOrigin', 'discStatusFilter', 'discSort']) $(id).onchange = refilter;
   $('discTool').onchange = () => { toolFilter = $('discTool').value; shown = PAGE; renderTools(); renderRows(); };
+  for (const tile of document.querySelectorAll?.('.ov-figures [data-filter]') || []) {
+    const open = () => {
+      const filter = tile.getAttribute('data-filter');
+      if (filter === 'install') { document.getElementById('ovInstalls')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); return; }
+      $('discType').value = filter === 'skill' || filter === 'agent' ? filter : '';
+      $('discTool').value = filter === 'claude-code' || filter === 'codex' ? filter : '';
+      toolFilter = $('discTool').value;
+      $('discSearch').value = '';
+      if (filter === 'shared') $('discSharedOnly').checked = true;
+      else $('discSharedOnly').checked = false;
+      shown = PAGE; render(); document.querySelector('nav button[data-view="library"]').click();
+    };
+    tile.onclick = open;
+    tile.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } };
+  }
   for (const view of ['overview', 'library', 'discovery']) document.querySelector(`nav button[data-view="${view}"]`).addEventListener('click', () => action(load));
   action(load);
 })();

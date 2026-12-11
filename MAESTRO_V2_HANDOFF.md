@@ -166,3 +166,20 @@ Na interface (clique até o status final): 1,84 s.
 8. **Variação no tempo de escaneamento:** ver acima. Medir por fase (caminhada de pastas × `lstat`/`realpath` × leitura × `describe`), repetir com exclusão temporária do antivírus (decisão do usuário) e fora de bateria/economia de energia. `safeDir` faz `lstat` + `realpath` em cada uma das ~5.355 pastas; é o primeiro candidato a otimizar, sem enfraquecer a recusa de junctions.
 
 Observação menor: o alerta de duplicatas conta `duplicateOf` e o filtro “Duplicata” conta `status`; os totais diferiram em 1 (150 × 149).
+
+# Etapa 04 — experiência premium (2026-12-11)
+
+Checkpoint local da Etapa 03: `0df8c2a feat(maestro): persistent discovery intelligence and resource descriptions`. Os arquivos de código e documentação da Etapa 04 serão incluídos no checkpoint local solicitado no início da Etapa 05; as capturas permanecem fora do Git por conterem caminhos pessoais.
+
+- Identidade existente preservada; chrome visual mais contido, sem brilho contínuo ou gradiente no texto. Motion.dev não foi adicionado porque o renderer é JavaScript puro e o pacote não está instalado; transições CSS curtas e `prefers-reduced-motion` já atendem ao caso.
+- Visão geral: totais reais de Skills, agentes, ferramentas presentes, instalações registradas e recursos compartilhados; indicadores abrem a Biblioteca com filtros ou levam ao histórico de instalações. Na primeira varredura, a lista mostra recursos modificados recentemente, identificados como tal.
+- Biblioteca: busca também por descrição original/resumo, categoria e ferramenta; ordenação por nome, data de modificação e ferramenta; filtro de compartilhados; paginação de 150 linhas e correções manuais mantidas.
+- Ficha: finalidade com proveniência, indicação de uso, funcionalidades declaradas, descrição original expansível, idioma não declarado quando ausente, origem, compatibilidade, instalação efetiva, versão, confiança, segurança não avaliada e cópia de nome/caminho/SHA-256 pelo IPC existente.
+- Descoberta: duração real, progresso e histórico persistido visíveis; limite de 2.000 arquivos explicitado no aviso parcial quando atingido. Cancelamento mantém o inventário anterior. Não há porcentagem inventada para varredura sem total conhecido.
+- `renderer/` continua sem `innerHTML` para metadados locais. CSP, sandbox, contextIsolation, schemas IPC e backend não mudaram. Nenhuma dependência foi instalada.
+
+Validação: `node --test` 147/147; lint 31 arquivos; `git diff --check` limpo; benchmark e Electron real passaram. Electron: busca, compartilhados, ordenação, detalhe por teclado/foco, persistência após reinício, monitor liga/desliga, opção automática, sandbox e ausência de overflow horizontal nas larguras internas 344, 444, 752, 884, 1008 e 1424 px (janelas solicitadas 360, 460, 768, 900, 1024 e 1440 px). Capturas em `evidence/etapa-04/`.
+
+Benchmark 2.000 recursos sob o mesmo script: antes 1.147/67 ms (frio/quente), depois 1.394/66 ms; o backend não mudou e o tempo frio variou com o ambiente. Electron nesta execução: 1.307 recursos, 1.251 arquivos lidos, 82 caminhos ignorados, inventário parcial; filtro 5,4 ms; 2.448 nós DOM; CPU principal 0 ms com monitor ligado e 15 ms ocioso em janelas de 3 s; conjunto de trabalho total 605 MiB. O registro anterior de 539 MiB usou outra amostra e topologia, então não estabelece regressão. Não há baseline comparável de DOM e latência do filtro da Etapa 03.
+
+Para a Etapa 05, sem implementação nesta etapa: varredura global retomável além do limite de 2.000 arquivos; política de retenção do histórico em disco; classificação de compartilhados por identidade semântica; revogação durante escaneamentos concorrentes; tradução local opt-in; otimização de RAM com perfis equivalentes; assinatura Authenticode para distribuição.

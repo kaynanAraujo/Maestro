@@ -353,6 +353,10 @@ Na etapa anterior, os 9 restantes eram o `electron` (entregue; fase própria), o
 
 ## Status final
 
+### Maestro V2 — Etapa 04 (interface), 2026-12-11
+
+Busca, filtros, ordenação, detalhes e cópia de informações usam somente dados já expostos pelo IPC. A cópia usa o canal `copy-text` com validação existente; textos descobertos continuam renderizados por `textContent`. CSP, sandbox, contextIsolation, IPC e motor de descoberta não foram alterados. A interface distingue compatibilidade, presença em disco e avaliação de segurança. Resultado parcial e limite de 2.000 arquivos permanecem explícitos. `node --test` 147/147, lint, `git diff --check`, benchmark e Electron real passaram; nenhuma dependência, instalação, push, deploy ou distribuição. A execução inicial do Electron no AppContainer encontrou a ACL local conhecida; a validação passou fora desse isolamento sem alterar ACL.
+
 ### Maestro V2 — Etapa 03 (backend), fechamento 2026-12-10
 
 Descrições, persistência, histórico, revogação persistente, identificação VS Code/Copilot e medição por fase foram implementados sem alterar o redesign. Não foi integrado Ollama nem virtualização, por ausência de Ollama instalado neste ambiente e ganho comprovado, respectivamente. `node --test` passou 147/147; lint, diff, benchmark e runtime real passaram. O runtime reiniciou o app, restaurou inventário/histórico e confirmou a opção automática. Nenhum commit, push, deploy ou distribuição foi feito.

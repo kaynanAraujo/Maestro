@@ -48,17 +48,51 @@ if (process.versions.electron) {
           document.getElementById('discScan').click();
           for (let n = 0; n < 200 && !/concluída|parcial/.test(document.getElementById('discStatus').textContent); n++) await new Promise(resolve => setTimeout(resolve, 100));
           document.querySelector('nav button[data-view="library"]').click();
+          const search = document.getElementById('discSearch');
+          const query = document.querySelector('#discRows tr .disc-title')?.textContent || '';
+          const started = performance.now();
+          search.value = query; search.dispatchEvent(new Event('input', { bubbles: true }));
+          const filterMs = Math.round((performance.now() - started) * 100) / 100;
+          const matches = [...document.querySelectorAll('#discRows tr')];
+          const searchMatches = matches.length > 0 && matches.length < 150 && matches.some(tr => tr.querySelector('.disc-title')?.textContent === query);
+          search.value = ''; search.dispatchEvent(new Event('input', { bubbles: true }));
+          const shared = document.getElementById('discSharedOnly'); shared.click();
+          const sharedMatches = [...document.querySelectorAll('#discRows tr')].every(tr => tr.dataset.ident === 'shared'); shared.click();
+          const sort = document.getElementById('discSort'); sort.value = 'name'; sort.dispatchEvent(new Event('change', { bubbles: true }));
+          const names = [...document.querySelectorAll('#discRows tr .disc-title')].map(el => el.textContent);
+          const sorted = names.every((name, index) => !index || names[index - 1].localeCompare(name, 'pt-BR') <= 0);
+          sort.value = ''; sort.dispatchEvent(new Event('change', { bubbles: true }));
           const row = document.querySelector('#discRows tr');
           row?.focus(); row?.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
           const drawerOpened = !document.getElementById('detail').classList.contains('hidden');
           document.getElementById('closeDetail').click();
           return { heading: document.querySelector('#discovery h1').textContent, status: document.getElementById('discStatus').textContent,
             sandbox: typeof process === 'undefined' && typeof require === 'undefined', monitorDefaultOff, monitorOn, monitorOff, autoEnabled, rows: document.querySelectorAll('#discRows tr').length,
-            drawerOpened, focusReturned: document.activeElement === row, width: innerWidth,
+            drawerOpened, focusReturned: document.activeElement === row, width: innerWidth, filterMs, domElements: document.querySelectorAll('*').length, searchMatches, sharedMatches, sorted,
             controlsWithin: [...document.querySelectorAll('#discovery input, #discovery select, #discovery button')].every(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }) };
         })()`);
         report.inventory = await wc.executeJavaScript('window.maestro.discoveryInventoryLoad()');
         report.history = await wc.executeJavaScript('window.maestro.discoveryHistoryLoad()');
+        report.layout = [];
+        for (const width of [360, 460, 768, 900, 1024, 1440]) {
+          window.unmaximize(); window.setSize(width, 800);
+          await new Promise(resolve => setTimeout(resolve, 120));
+          const layout = await wc.executeJavaScript(`(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth, search: !!document.getElementById('discSearch'), detail: !!document.querySelector('#detail .disc-facts') }))()`);
+          report.layout.push(layout);
+          if (process.env.MAESTRO_EVIDENCE && [460, 768, 1024, 1440].includes(width)) {
+            fs.mkdirSync(process.env.MAESTRO_EVIDENCE, { recursive: true });
+            const view = width === 460 ? 'library' : width === 768 ? 'discovery' : 'overview';
+            await wc.executeJavaScript(`document.querySelector('nav button[data-view="${view}"]').click(); document.querySelector('main').scrollTop = 0`);
+            await new Promise(resolve => setTimeout(resolve, 150));
+            fs.writeFileSync(path.join(process.env.MAESTRO_EVIDENCE, `${view}-${width}.png`), await wc.capturePage().then(image => image.toPNG()));
+            if (width === 460) {
+              await wc.executeJavaScript(`([...document.querySelectorAll('#discRows tr')].find(row => row.children[1]?.textContent === 'Skill') || document.querySelector('#discRows tr'))?.click()`);
+              await new Promise(resolve => setTimeout(resolve, 150));
+              fs.writeFileSync(path.join(process.env.MAESTRO_EVIDENCE, 'details-460.png'), await wc.capturePage().then(image => image.toPNG()));
+              await wc.executeJavaScript(`document.getElementById('closeDetail').click()`);
+            }
+          }
+        }
         await wc.executeJavaScript('window.maestro.discoveryMonitorSet(true)');
         const cpuBefore = process.cpuUsage(), rssBefore = process.memoryUsage().rss;
         await new Promise(resolve => setTimeout(resolve, 3000));
@@ -103,7 +137,7 @@ if (process.versions.electron) {
     assert.ok(fs.existsSync(out), restartRun.stderr || String(restartRun.error));
     const restart = JSON.parse(fs.readFileSync(out, 'utf8'));
     report.restart = restart.restart;
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ errors: report.errors, page: report.page, layout: report.layout, resources: report.resources, inventory: { items: report.inventory.value?.items.length, partial: report.inventory.value?.partial, stats: report.inventory.value?.stats }, history: report.history.value?.length, restart: { inventory: report.restart.inventory.ok, history: report.restart.history.ok, auto: report.restart.auto.value } }, null, 2));
     assert.deepEqual(report.errors, []);
     assert.equal(report.page.heading, 'Descoberta');
     assert.match(report.page.status, /concluída|parcial/);
@@ -117,8 +151,12 @@ if (process.versions.electron) {
     assert.equal(report.restart.history.ok, true);
     assert.equal(report.page.drawerOpened, true);
     assert.equal(report.page.focusReturned, true);
+    assert.equal(report.page.searchMatches, true);
+    assert.equal(report.page.sharedMatches, true);
+    assert.equal(report.page.sorted, true);
     // O gerenciador de janelas pode manter a janela maximizada em sessões remotas.
     assert.equal(report.page.controlsWithin, true);
+    assert.ok(report.layout.every(item => item.scrollWidth <= item.width), 'sem overflow horizontal no documento');
     assert.equal(report.picker.ok, true);
     assert.deepEqual(report.picker.value, []);
     assert.deepEqual(report.pickerOptions.properties, ['openDirectory']);
