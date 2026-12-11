@@ -94,7 +94,11 @@ const SCHEMAS = Object.freeze({
   'discovery-inventory-load': { args: [] },
   'discovery-history-load': { args: [] },
   'discovery-auto-scan-state': { args: [] },
-  'discovery-auto-scan-set': { args: [T.bool] }
+  'discovery-auto-scan-set': { args: [T.bool] },
+  'discovery-complete-state': { args: [] },
+  'discovery-complete-resume': { args: [] },
+  'discovery-complete-pause': { args: [] },
+  'discovery-complete-cancel': { args: [] }
 });
 
 function validateChannel(channel, args, context = {}) {

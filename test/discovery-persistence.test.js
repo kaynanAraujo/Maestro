@@ -33,6 +33,12 @@ test('histórico persiste reinício, limita entradas e mantém cancelamento/parc
   assert.equal(entries.length, 2);
   assert.equal(entries[0].cancelled, true);
   assert.equal(entries[1].partial, true);
+  appendHistory(file, { at: '2026-12-10T00:02:00Z', detail: 'x'.repeat(4 * 1024 * 1024) });
+  assert.equal(loadHistory(file).length, 2, 'entrada acima do limite não apaga histórico válido');
+  const linked = path.join(root, 'linked.json');
+  fs.linkSync(file, linked);
+  assert.deepEqual(loadHistory(linked), [], 'hardlink não é aceito como arquivo de estado');
+  fs.rmSync(linked);
   fs.writeFileSync(file, '{broken');
   assert.deepEqual(loadHistory(file), []);
 });

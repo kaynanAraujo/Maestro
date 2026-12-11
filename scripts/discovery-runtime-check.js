@@ -17,7 +17,10 @@ if (process.versions.electron) {
           const inventory = await wc.executeJavaScript('window.maestro.discoveryInventoryLoad()');
           const history = await wc.executeJavaScript('window.maestro.discoveryHistoryLoad()');
           const auto = await wc.executeJavaScript('window.maestro.discoveryAutoScanState()');
-          report.restart = { inventory, history, auto };
+          const completeState = await wc.executeJavaScript('window.maestro.discoveryCompleteState()');
+          const resume = completeState.value?.resumable ? await wc.executeJavaScript(`window.maestro.discoveryCompleteResume().then(r => ({ ok: r.ok, files: r.value?.stats?.files, resumable: r.value?.resumable }))`) : null;
+          await wc.executeJavaScript('window.maestro.discoveryCompleteCancel()');
+          report.restart = { inventory, history, auto, completeState, resume };
           fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report));
           app.quit();
           return;
@@ -110,12 +113,45 @@ if (process.versions.electron) {
           peakWorkingSetMiB: Math.round((metric.memory?.peakWorkingSetSize || 0) / 1024),
           privateBytesMiB: Math.round((metric.memory?.privateBytes || 0) / 1024)
         }));
+        report.repeat = [];
+        const sample = async () => ({
+          workingSetMiB: Math.round(app.getAppMetrics().reduce((sum, metric) => sum + (metric.memory?.workingSetSize || 0), 0) / 1024),
+          processes: app.getAppMetrics().map(metric => ({ type: metric.type, workingSetMiB: Math.round((metric.memory?.workingSetSize || 0) / 1024), privateMiB: Math.round((metric.memory?.privateBytes || 0) / 1024) })),
+          renderer: await wc.executeJavaScript(`({ dom: document.querySelectorAll('*').length, heapMiB: performance.memory?.usedJSHeapSize ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null })`)
+        });
+        report.repeat.push(await sample());
+        for (let i = 0; i < 8; i++) {
+          const scan = await wc.executeJavaScript(`window.maestro.discoveryGlobalScan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, files: r.value?.stats?.files, cached: r.value?.stats?.cached }))`);
+          if (!scan.ok) throw Error('Varredura repetida falhou');
+          report.repeat.push({ scan, ...await sample() });
+        }
+        if (process.env.MAESTRO_MEMORY_PROBE === '1') {
+          report.probe = { afterEight: await sample() };
+          await new Promise(resolve => setTimeout(resolve, 10000));
+          report.probe.idleAfterEight = await sample();
+          for (let i = 0; i < 16; i++) await wc.executeJavaScript('window.maestro.discoveryInventoryLoad().then(r => r.ok)');
+          report.probe.afterIpcControl = await sample();
+          await new Promise(resolve => setTimeout(resolve, 10000));
+          report.probe.idleAfterIpc = await sample();
+          for (let i = 0; i < 16; i++) {
+            const scan = await wc.executeJavaScript("window.maestro.discoveryGlobalScan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, files: r.value?.stats?.files }))");
+            if (!scan.ok) throw Error('Varredura prolongada falhou');
+          }
+          report.probe.afterTwentyFour = await sample();
+          await new Promise(resolve => setTimeout(resolve, 10000));
+          report.probe.idleAfterTwentyFour = await sample();
+        }
+        const originalMessageBox = dialog.showMessageBox;
+        dialog.showMessageBox = async () => ({ response: 1 });
+        try {
+          report.complete = await wc.executeJavaScript(`window.maestro.discoveryGlobalScan({ mode: 'complete', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, files: r.value?.stats?.files, resumable: r.value?.resumable, partial: r.value?.partial }))`);
+        } finally { dialog.showMessageBox = originalMessageBox; }
       } catch (error) { report.errors.push(error.stack || error.message); }
       fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report));
       app.quit();
     });
   });
-  setTimeout(() => { report.errors.push('timeout'); fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report)); app.quit(); }, 45000).unref();
+  setTimeout(() => { report.errors.push('timeout'); fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report)); app.quit(); }, process.env.MAESTRO_MEMORY_PROBE === '1' ? 180000 : 90000).unref();
   require('../main/index');
 } else {
   const assert = require('node:assert/strict');
@@ -128,16 +164,16 @@ if (process.versions.electron) {
     fs.writeFileSync(path.join(appData, 'Maestro', 'configuracoes.json'), JSON.stringify({ skillsPath: skills, autoStart: false }));
     const env = { ...process.env, MAESTRO_CHECK_DATA: appData, MAESTRO_CHECK_OUT: out };
     delete env.ELECTRON_RUN_AS_NODE;
-    const run = spawnSync(require('electron'), [__filename], { env, encoding: 'utf8', windowsHide: true, timeout: 50000 });
+    const run = spawnSync(require('electron'), [__filename], { env, encoding: 'utf8', windowsHide: true, timeout: process.env.MAESTRO_MEMORY_PROBE === '1' ? 185000 : 95000 });
     assert.ok(fs.existsSync(out), run.stderr || String(run.error));
     const report = JSON.parse(fs.readFileSync(out, 'utf8'));
     fs.rmSync(out, { force: true });
     const restartEnv = { ...env, MAESTRO_CHECK_SECOND: '1' };
-    const restartRun = spawnSync(require('electron'), [__filename], { env: restartEnv, encoding: 'utf8', windowsHide: true, timeout: 50000 });
+    const restartRun = spawnSync(require('electron'), [__filename], { env: restartEnv, encoding: 'utf8', windowsHide: true, timeout: 95000 });
     assert.ok(fs.existsSync(out), restartRun.stderr || String(restartRun.error));
     const restart = JSON.parse(fs.readFileSync(out, 'utf8'));
     report.restart = restart.restart;
-    console.log(JSON.stringify({ errors: report.errors, page: report.page, layout: report.layout, resources: report.resources, inventory: { items: report.inventory.value?.items.length, partial: report.inventory.value?.partial, stats: report.inventory.value?.stats }, history: report.history.value?.length, restart: { inventory: report.restart.inventory.ok, history: report.restart.history.ok, auto: report.restart.auto.value } }, null, 2));
+    console.log(JSON.stringify({ errors: report.errors, page: report.page, layout: report.layout, resources: report.resources, repeat: process.env.MAESTRO_MEMORY_PROBE === '1' ? [report.repeat[0], report.repeat.at(-1)] : report.repeat, probe: report.probe, inventory: { items: report.inventory.value?.items.length, partial: report.inventory.value?.partial, stats: report.inventory.value?.stats }, history: report.history.value?.length, complete: report.complete, restart: { inventory: report.restart.inventory.ok, history: report.restart.history.ok, auto: report.restart.auto.value, completeState: report.restart.completeState.value, resume: report.restart.resume } }, null, 2));
     assert.deepEqual(report.errors, []);
     assert.equal(report.page.heading, 'Descoberta');
     assert.match(report.page.status, /concluída|parcial/);
@@ -149,6 +185,11 @@ if (process.versions.electron) {
     assert.equal(report.restart.auto.value?.enabled, true);
     assert.equal(report.restart.inventory.ok, true);
     assert.equal(report.restart.history.ok, true);
+    assert.equal(report.complete.ok, true);
+    assert.equal(report.complete.resumable, true);
+    assert.equal(report.restart.completeState.value?.resumable, true);
+    assert.equal(report.restart.resume?.ok, true);
+    assert.ok(report.restart.resume.files > report.complete.files);
     assert.equal(report.page.drawerOpened, true);
     assert.equal(report.page.focusReturned, true);
     assert.equal(report.page.searchMatches, true);

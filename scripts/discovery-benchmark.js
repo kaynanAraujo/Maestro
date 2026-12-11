@@ -49,6 +49,21 @@ async function run() {
       const used = process.cpuUsage(cpu);
       rows.push({ count: 500, pass: `v2-${pass}`, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length, timingsMs: result.stats.timingsMs });
     }
+    const large = path.join(root, 'complete-4100');
+    for (let group = 0; group < 10; group++) {
+      const dir = path.join(large, `group-${group}`, 'agents'); fs.mkdirSync(dir, { recursive: true });
+      for (let index = 0; index < 410; index++) fs.writeFileSync(path.join(dir, `agent-${group}-${index}.md`), `---\nname: agent-${group}-${index}\n---\n`);
+    }
+    const complete = new DiscoveryEngine({ home: large, adapters: [] });
+    for (const pass of ['cold', 'warm']) {
+      const start = performance.now(), cpu = process.cpuUsage(), rss = process.memoryUsage().rss;
+      let state = null, result, batches = 0;
+      do { result = await complete.completeBatch({ state, roots: [large], tools: [] }); state = result.checkpoint; batches++; } while (state);
+      assert.equal(result.items.length, 4100); assert.equal(result.partial, false);
+      assert.equal(result.stats.files, pass === 'cold' ? 4100 : 0);
+      const used = process.cpuUsage(cpu);
+      rows.push({ count: 4100, pass: `complete-${pass}`, batches, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length });
+    }
     console.log(JSON.stringify(rows, null, 2));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

@@ -23,7 +23,7 @@ test('varredura personalizada encontra recursos fora dos caminhos fixos e classi
   assert.equal(skill.description.purpose, 'Revisa código.'); assert.equal(skill.description.source, 'metadata');
   assert.equal(copy.origin, 'unknown'); assert.equal(new Set([skill.status, copy.status]).has('duplicate'), true);
   assert.equal([skill, copy].filter(i => i.duplicateOf).length, 1);
-  assert.equal(result.items.find(i => i.path === variant).duplicateBasis, 'identity');
+  assert.equal(result.items.find(i => i.path === variant).duplicateBasis, undefined, 'mesmo nome com conteúdo diferente não é duplicata');
   assert.equal(result.items.find(i => i.path === c).type, 'agent');
   assert.doesNotMatch(JSON.stringify(result) + JSON.stringify(engine.cache), /sk-SEGREDO/);
   const warm = await engine.scan({ mode: 'custom', tools: ['cursor'], roots: [path.dirname(path.dirname(path.dirname(a))), path.join(root, 'disco-b')] });
@@ -111,4 +111,16 @@ test('modo completo percorre raízes detectadas e marca leitura parcial', async 
   const limited = await new DiscoveryEngine({ home: root, adapters: [], limits: { entries: 0 } }).scan({ mode: 'custom', roots: [path.join(root, 'outro-disco')] });
   assert.equal(limited.partial, true);
   assert.ok(limited.skipped.some(s => s.reason === 'too-many-entries'));
+});
+
+test('descrição sobre tokens sem valor secreto mantém metadados', async t => {
+  const root = fixture(t);
+  put(path.join(root, 'skill', 'SKILL.md'), '---\nname: token-guide\ndescription: Explica como gerenciar tokens com segurança.\n---\n');
+  const result = await new DiscoveryEngine({ home: root, adapters: [] }).scan({ mode: 'custom', roots: [root] });
+  assert.equal(result.items[0].description.source, 'metadata');
+  assert.match(result.items[0].description.original, /gerenciar tokens/);
+  put(path.join(root, 'secret', 'SKILL.md'), '---\nname: secret\ndescription: "Use token: abc123"\n---\n');
+  const again = await new DiscoveryEngine({ home: root, adapters: [] }).scan({ mode: 'custom', roots: [root] });
+  assert.equal(again.items.find(item => item.name === 'secret').description.source, 'inferred');
+  assert.doesNotMatch(JSON.stringify(again), /abc123/);
 });

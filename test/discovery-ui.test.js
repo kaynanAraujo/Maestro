@@ -126,3 +126,35 @@ test('detalhes restauram foco e isolam os controles atrás do painel', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
   assert.match(html, /id="detail"[^>]*role="dialog"[^>]*aria-modal="true"/);
 });
+
+test('controles da varredura completa pausam, retomam e descartam checkpoint', async () => {
+  const elements = new Map(), nav = new Element('button');
+  const $ = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  const node = (tag, text, className) => { const el = new Element(tag); if (text !== undefined) el.textContent = String(text); if (className) el.classList.add(className); return el; };
+  let release, paused = 0, cancelled = 0;
+  const call = async name => {
+    if (name === 'config') return { discoveryProjects: [], discoveryRoots: [] };
+    if (name === 'installHistory' || name === 'discoveryHistoryLoad') return [];
+    if (name === 'discoveryInventoryLoad') return null;
+    if (name === 'discoveryAutoScanState') return { enabled: false };
+    if (name === 'discoveryCompleteState') return { resumable: true, files: 2000, directories: 10, skipped: 0 };
+    if (name === 'discoveryMonitorState') return { enabled: false, status: 'off', watchers: 0, history: [] };
+    if (name === 'discoveryCompleteResume') return new Promise(resolve => { release = resolve; });
+    if (name === 'discoveryCompletePause') { paused++; return true; }
+    if (name === 'discoveryCompleteCancel') { cancelled++; return false; }
+    throw Error(name);
+  };
+  const context = { $, node, call, confirm: () => true, showToast: () => {}, showDetails: () => {}, closeDetails: () => {}, action: async fn => fn(), document: { querySelector: () => nav }, window: { maestro: { onDiscoveryMonitor: () => {} } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'discovery.js'), 'utf8'), context);
+  await nav.onclick();
+  assert.equal($('discResume').classList.contains('hidden'), false);
+  const pending = $('discResume').onclick();
+  await $('discPause').onclick();
+  assert.equal(paused, 1);
+  release({ scannedAt: new Date().toISOString(), cancelled: false, resumable: true, partial: true, items: [], skipped: [], stats: { files: 2000, cached: 0, directories: 10, queuedDirectories: 20, roots: 1 } });
+  await pending;
+  assert.equal($('discResume').classList.contains('hidden'), false);
+  await $('discDiscard').onclick();
+  assert.equal(cancelled, 1);
+  assert.equal($('discResume').classList.contains('hidden'), true);
+});

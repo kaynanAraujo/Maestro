@@ -7,17 +7,18 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const YAML = require('yaml');
+const { enumerateWindowsDrives } = require('./windows-drives');
 
 const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, entries: 500, items: 10000, projects: 50, ms: 15000 });
 const SCOPES = Object.freeze(['global', 'project']);
 // Suba ao mudar o formato da entrada ou o comportamento de qualquer parser: cache de outra versão é descartado inteiro.
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 6;
 const label = v => (typeof v === 'string' && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) ? v : null);
 const safeDescription = v => {
   if (typeof v !== 'string') return null;
   const text = v.replace(/\s+/g, ' ').trim().slice(0, 2000);
   if (!text || /[\u0000-\u001f\u007f]/.test(text)) return null;
-  return !/(?:https?:\/\/|\b(?:password|secret|token|api[-_ ]?key|credential|bearer)\b|sk-[\w-]{10,})/i.test(text) ? text : null;
+  return !/(?:https?:\/\/|sk-[\w-]{10,}|\b(?:password|secret|token|api[-_ ]?key|credential|bearer)\b\s*(?:[:=]\s*\S+|\s+[A-Za-z0-9_+/-]{24,}))/i.test(text) ? text : null;
 };
 const descriptionSummary = text => {
   if (!text) return null;
@@ -130,6 +131,48 @@ class DiscoveryEngine {
     this.controller = null; this.onProgress = onProgress;
   }
   cancel() { this.controller?.abort(); return !!this.controller; }
+  pause() { if (!this.controller) return false; this.pauseRequested = true; return true; }
+
+  async completeBatch({ state = null, tools = this.adapters.map(a => a.id), projects = [], roots = null } = {}) {
+    if (this.controller) throw Error('Descoberta já em andamento.');
+    const controller = this.controller = new AbortController();
+    this.pauseRequested = false;
+    const timer = setTimeout(() => { this.pauseRequested = true; }, Math.max(this.limits.ms, 120000));
+    const run = { items: state?.items || [], skipped: state?.skipped || [], seen: new Set(state?.seen || []), twins: new Map(), files: 0, bytes: 0, cached: 0, signal: controller.signal, nextCache: {}, directories: state?.directories || 0, resumable: true, excluded: state?.excluded || [], totalFilesBase: state?.totalFiles || 0, totalCachedBase: state?.totalCached || 0 };
+    let route;
+    const started = performance.now();
+    try {
+      route = state?.route || { queue: (roots || await this.driveRoots(run)).map(dir => ({ dir: path.resolve(dir), depth: 0 })), cursor: 0, index: 0, visited: [], directories: 0 };
+      if (!state) for (const adapter of this.adapters.filter(item => tools.includes(item.id))) {
+        const targets = [...adapter.global(this.home).map(target => ({ ...target, scope: 'global', project: null })), ...projects.flatMap(project => adapter.project(project).map(target => ({ ...target, scope: 'project', project })))];
+        const first = run.items.length;
+        for (const target of targets) {
+          try { await this.scanTarget(adapter, target, run); }
+          catch (e) { if (e.code !== 'batch-limit') throw e; run.skipped.push({ path: target.base, reason: 'limit' }); break; }
+        }
+        if (run.items.length > first && run.items.length < this.limits.items) run.items.splice(first, 0, { id: `${adapter.id}:tool`, tool: adapter.id, type: 'tool', scope: 'global', project: null, name: adapter.tool, path: null, version: null, sha256: null, size: null });
+      }
+      await this.scanTrees([], projects, tools, run, 'complete', route);
+      const hashes = new Map();
+      for (const item of run.items) {
+        if (!TYPES.has(item.type)) continue;
+        const key = `${item.type}\0${item.sha256}\0${['mcp', 'plugin'].includes(item.type) ? item.name : ''}`;
+        if (hashes.has(key)) { item.duplicateOf = hashes.get(key); item.duplicateBasis = 'hash'; }
+        else { delete item.duplicateOf; delete item.duplicateBasis; hashes.set(key, item.id); }
+        if (!item.description) this.describe(item, run.nextCache);
+      }
+      const files = { ...this.cache.files, ...run.nextCache };
+      this.cache = { version: CACHE_VERSION, files: route.finished ? Object.fromEntries([...run.seen].filter(key => files[key]).map(key => [key, files[key]])) : files };
+      const totalFiles = (state?.totalFiles || 0) + run.files;
+      const totalBytes = (state?.totalBytes || 0) + run.bytes;
+      const totalCached = (state?.totalCached || 0) + run.cached;
+      const next = route.cursor < route.queue.length && !route.finished ? { version: 1, route, items: run.items, skipped: run.skipped, seen: [...run.seen], totalFiles, totalBytes, totalCached, directories: route.directories, tools, projects, excluded: run.excluded, roots: route.queue.filter(q => q.depth === 0).map(q => q.dir) } : null;
+      return { scannedAt: new Date().toISOString(), cancelled: false, paused: !!this.pauseRequested, partial: !!next || run.skipped.length > 0, items: run.items, skipped: run.skipped, stats: { files: totalFiles, batchFiles: run.files, bytes: totalBytes, cached: totalCached, directories: route.directories, queuedDirectories: route.queue.length, roots: (roots || state?.roots || []).length, durationMs: Math.round(performance.now() - started), remainingDirectories: Math.max(0, route.queue.length - route.cursor) }, checkpoint: next };
+    } catch (e) {
+      if (e.code !== 'cancelled') throw e;
+      return { scannedAt: new Date().toISOString(), cancelled: true, partial: true, items: [], skipped: [], stats: { files: run.files, bytes: run.bytes, cached: run.cached, directories: route?.directories || 0 }, checkpoint: null };
+    } finally { clearTimeout(timer); this.controller = null; this.pauseRequested = false; }
+  }
 
   async scan({ tools = this.adapters.map(a => a.id), scopes = SCOPES, projects = [], mode = 'known', roots = [] } = {}) {
     if (this.controller) throw Error('Descoberta já em andamento.');
@@ -184,15 +227,12 @@ class DiscoveryEngine {
         const treeStart = performance.now();
         await this.scanTrees(treeRoots, valid, tools, run, mode);
         run.timings.tree += performance.now() - treeStart;
-        const identities = new Map(), hashes = new Map();
+        const hashes = new Map();
         const describeStart = performance.now();
         for (const item of run.items) {
           if (!TYPES.has(item.type)) continue;
-          const identity = `${item.type}\0${item.name.toLowerCase()}`;
           const hash = `${item.type}\0${item.sha256}\0${['mcp', 'plugin'].includes(item.type) ? item.name : ''}`;
           if (hashes.has(hash)) { item.duplicateOf = hashes.get(hash); item.duplicateBasis = 'hash'; }
-          else if (identities.has(identity)) { item.duplicateOf = identities.get(identity); item.duplicateBasis = 'identity'; }
-          if (!identities.has(identity)) identities.set(identity, item.id);
           if (!hashes.has(hash)) hashes.set(hash, item.id);
         }
         for (const item of run.items) if (TYPES.has(item.type)) this.describe(item, run.nextCache);
@@ -210,48 +250,64 @@ class DiscoveryEngine {
 
   async driveRoots(run) {
     if (process.platform !== 'win32') return [path.parse(this.home).root];
-    const roots = [];
-    for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    aborted(run.signal);
+    const { roots, skipped } = await enumerateWindowsDrives();
+    aborted(run.signal);
+    run.skipped.push(...skipped);
+    const accessible = [];
+    for (const root of roots) {
       aborted(run.signal);
-      const root = `${letter}:\\`;
-      try { if ((await fsp.lstat(root)).isDirectory()) roots.push(root); }
-      catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENODEV') run.skipped.push({ path: root, reason: e.code || 'error' }); }
+      try { if ((await fsp.lstat(root)).isDirectory()) accessible.push(root); else run.skipped.push({ path: root, reason: 'not-directory' }); }
+      catch (e) { run.skipped.push({ path: root, reason: e.code || 'error' }); }
     }
-    return roots;
+    return accessible;
   }
 
   // Caminha somente por diretórios reais; só abre manifestos e documentos candidatos.
-  async scanTrees(roots, projects, tools, run, mode) {
-    const queue = roots.map(root => ({ dir: path.resolve(root), depth: 0 }));
-    const visited = new Set();
-    let directories = 0;
+  async scanTrees(roots, projects, tools, run, mode, progress = null) {
+    const route = progress || { queue: roots.map(root => ({ dir: path.resolve(root), depth: 0 })), cursor: 0, index: 0, visited: [], directories: 0 };
+    const queue = route.queue;
+    const visited = new Set(route.visited);
+    let directories = route.directories;
     const maxDepth = mode === 'complete' ? 9 : 6;
     const maxDirectories = mode === 'complete' ? 100000 : 12000;
-    for (let cursor = 0; cursor < queue.length; cursor++) {
+    for (let cursor = route.cursor; cursor < queue.length; cursor++) {
+      route.cursor = cursor;
+      if (run.resumable && this.pauseRequested) break;
       aborted(run.signal);
       const { dir, depth } = queue[cursor];
-      if (visited.has(norm(dir))) continue;
-      visited.add(norm(dir));
-      if (!await this.safeDir(dir, run)) continue;
-      run.directories = ++directories;
-      if (directories > maxDirectories) { run.skipped.push({ path: dir, reason: 'directory-limit' }); break; }
-      if (directories % 100 === 0) this.onProgress({ directories, files: run.files, cached: run.cached, items: run.items.length, current: dir });
+      if (run.excluded?.some(root => norm(dir) === norm(root) || norm(dir).startsWith(norm(root) + path.sep))) { run.skipped.push({ path: 'Projeto revogado', reason: 'revoked-project' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
+      if (visited.has(norm(dir))) { route.index = 0; route.cursor = cursor + 1; continue; }
+      if (!await this.safeDir(dir, run)) { visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
+      if (run.resumable) {
+        let stamp;
+        try { stamp = (await fsp.lstat(dir)).mtimeMs; }
+        catch (e) { run.skipped.push({ path: dir, reason: e.code || 'changed' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
+        if (route.stamp != null && route.stamp !== stamp) route.index = 0;
+        route.stamp = stamp;
+      }
+      if (directories >= maxDirectories) { run.skipped.push({ path: dir, reason: 'directory-limit' }); route.finished = true; break; }
+      if (directories % 100 === 0) this.onProgress({ directories, files: (run.totalFilesBase || 0) + run.files, cached: (run.totalCachedBase || 0) + run.cached, items: run.items.length, current: dir });
       let entries;
       try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
-      catch (e) { run.skipped.push({ path: dir, reason: e.code || 'error' }); continue; }
-      if (entries.length > this.limits.entries) { run.skipped.push({ path: dir, reason: 'too-many-entries' }); continue; }
+      catch (e) { run.skipped.push({ path: dir, reason: e.code || 'error' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
+      if (entries.length > this.limits.entries) { run.skipped.push({ path: dir, reason: 'too-many-entries' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
       const parts = dir.toLowerCase().split(/[\\/]+/);
       const source = [...parts].reverse().map(p => SOURCE_DIRS[p]).find(Boolean) || 'unknown';
       const scopeProject = projects.find(p => norm(dir) === norm(p) || norm(dir).startsWith(norm(p) + path.sep)) || null;
       const target = { scope: scopeProject ? 'project' : 'global', project: scopeProject };
-      for (const entry of entries) {
+      for (let index = route.index; index < entries.length; index++) {
+        if (run.resumable && this.pauseRequested) break;
+        const entry = entries[index];
+        route.index = index + 1;
         aborted(run.signal);
         const child = path.join(dir, entry.name), lower = entry.name.toLowerCase();
+        if (run.excluded?.some(root => norm(child) === norm(root) || norm(child).startsWith(norm(root) + path.sep))) { run.skipped.push({ path: 'Projeto revogado', reason: 'revoked-project' }); continue; }
         if (entry.isDirectory()) {
           if (depth < maxDepth && (!SKIP_DIRS.has(lower) || (lower === 'cache' && parts.includes('plugins'))) && !lower.startsWith('.cache')) {
             if (queue.length < maxDirectories) queue.push({ dir: child, depth: depth + 1 });
             else if (!run.skipped.some(s => s.reason === 'directory-limit')) run.skipped.push({ path: child, reason: 'directory-limit' });
-          }
+          } else if (mode === 'complete') run.skipped.push({ path: child, reason: depth >= maxDepth ? 'depth-limit' : 'policy' });
           continue;
         }
         if (entry.isSymbolicLink()) { run.skipped.push({ path: child, reason: 'link' }); continue; }
@@ -264,12 +320,20 @@ class DiscoveryEngine {
         else if (parts.includes('plugins') && (lower === 'plugin.json' || lower === 'package.json')) { type = 'plugin'; parser = 'manifestJson'; }
         else if (lower === '.mcp.json' || lower === 'mcp.json') { type = 'config'; parser = source === 'vscode' ? 'vscodeMcp' : 'mcpJson'; }
         if (!type) continue;
+        if (run.resumable && run.items.length >= this.limits.items) { run.skipped.push({ path: child, reason: 'item-limit' }); route.finished = true; break; }
         const adapter = { id: source, tool: source };
-        await this.addFile(adapter, target, child, type, parser, run, type === 'skill' ? path.basename(dir) : path.basename(entry.name, path.extname(entry.name)));
+        try { await this.addFile(adapter, target, child, type, parser, run, type === 'skill' ? path.basename(dir) : path.basename(entry.name, path.extname(entry.name))); }
+        catch (e) { if (run.resumable && e.code === 'batch-limit') { route.index = index; break; } throw e; }
       }
+      if (run.resumable && (this.pauseRequested || route.finished || run.files >= this.limits.files || run.bytes >= this.limits.bytes)) break;
+      visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1;
+      route.stamp = null;
+      run.directories = ++directories; route.directories = directories;
       if (run.files >= this.limits.files || run.items.length >= this.limits.items) { run.skipped.push({ path: dir, reason: 'limit' }); break; }
     }
-    this.onProgress({ directories, files: run.files, cached: run.cached, items: run.items.length, done: true });
+    route.visited = [...visited];
+    if (route.cursor >= queue.length || route.finished) route.finished = true;
+    this.onProgress({ directories, files: (run.totalFilesBase || 0) + run.files, cached: (run.totalCachedBase || 0) + run.cached, items: run.items.length, done: true });
   }
 
   describe(item, nextCache) {
@@ -350,9 +414,9 @@ class DiscoveryEngine {
   async read(file, st, run) {
     if (++run.files > this.limits.files) {
       run.files--;
-      throw fail('limit');
+      throw fail(run.resumable ? 'batch-limit' : 'limit');
     }
-    if (run.bytes + st.size > this.limits.bytes) throw fail('limit');
+    if (run.bytes + st.size > this.limits.bytes) { run.files--; throw fail(run.resumable ? 'batch-limit' : 'limit'); }
     const handle = await fsp.open(file, 'r');
     try {
       const fst = await handle.stat();
@@ -381,15 +445,15 @@ class DiscoveryEngine {
     if (st.nlink > 1) return void run.skipped.push({ path: file, reason: 'hardlink' });
     if (st.size > this.limits.file) return void run.skipped.push({ path: file, reason: 'too-large' });
     if (run.seen.has(key)) return; // dedup por caminho: raízes sobrepostas (projeto dentro de projeto)
-    run.seen.add(key);
     let entry = this.cache.files[key];
     if (entry && entry.size === st.size && entry.mtimeMs === st.mtimeMs && entry.ctimeMs === st.ctimeMs && entry.ino === String(st.ino) && entry.parser === (parser || null) && /^[a-f0-9]{64}$/.test(entry.sha256)) run.cached++;
     else {
       let buf;
-      try { buf = await this.read(file, st, run); } catch (e) { if (!e.code || e.code === 'cancelled') throw e; run.skipped.push({ path: file, reason: e.code }); return; }
+      try { buf = await this.read(file, st, run); } catch (e) { if (!e.code || e.code === 'cancelled' || e.code === 'batch-limit') throw e; run.skipped.push({ path: file, reason: e.code }); return; }
       entry = { parser: parser || null, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: String(st.ino), sha256: crypto.createHash('sha256').update(buf).digest('hex'), ...(parser ? PARSERS[parser](buf) : {}) };
     }
     aborted(run.signal);
+    run.seen.add(key);
     run.nextCache[key] = entry;
     const base = { tool: adapter.id, scope: target.scope, project: target.project, path: file, sha256: entry.sha256, size: entry.size };
     // dedup por conteúdo: mesmo tipo, nome e SHA-256 em outro lugar fica marcado como duplicata, não some.

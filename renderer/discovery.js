@@ -8,20 +8,20 @@
   const STATUS = { installed: 'Instalado', active: 'Ativo', stored: 'Armazenado', duplicate: 'Duplicata', incompatible: 'Incompatível' };
   const CONFIDENCE = { high: 'Alta', medium: 'Média', low: 'Baixa' };
   const SOURCE = { metadata: 'metadados do arquivo', inferred: 'inferida pelo tipo e nome', manual: 'correção manual' };
-  const REASONS = { link: 'Link ou junction recusado', hardlink: 'Hardlink recusado', 'too-large': 'Arquivo acima do limite', 'too-many-entries': 'Pasta com itens demais', 'directory-limit': 'Limite de pastas atingido', 'invalid-json': 'JSON inválido ou com comentários', missing: 'Pasta não encontrada', 'unsafe-project': 'Pasta de projeto recusada', changed: 'Arquivo mudou durante a leitura', 'not-file': 'Não é arquivo', limit: 'Limite total de leitura atingido', EPERM: 'Sem permissão', EACCES: 'Sem permissão', EBUSY: 'Arquivo em uso' };
+  const REASONS = { link: 'Link ou junction recusado', hardlink: 'Hardlink recusado', 'too-large': 'Arquivo acima do limite', 'too-many-entries': 'Pasta com itens demais', 'directory-limit': 'Limite de pastas atingido', 'depth-limit': 'Limite de profundidade', policy: 'Pasta excluída por segurança', 'item-limit': 'Limite total de recursos atingido', 'revoked-project': 'Projeto revogado', 'invalid-json': 'JSON inválido ou com comentários', missing: 'Pasta não encontrada', 'unsafe-project': 'Pasta de projeto recusada', changed: 'Arquivo mudou durante a leitura', 'not-file': 'Não é arquivo', limit: 'Limite total de leitura atingido', EPERM: 'Sem permissão', EACCES: 'Sem permissão', EBUSY: 'Arquivo em uso' };
   const PAGE = 150; // shortcut: paginação em vez de virtualização por altura; mantém o DOM limitado até 10.000 itens.
   const toolName = id => TOOLS.find(t => t[0] === id)?.[1] || (id === 'unknown' ? 'Não identificada' : id);
   const typeName = id => TYPES.find(t => t[0] === id)?.[2] || id;
   const base = p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
   const plural = (n, one, many) => `${n.toLocaleString('pt-BR')} ${n === 1 ? one : many}`;
   const when = iso => iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
-  let result = null, projects = [], roots = [], scanning = false, toolFilter = '', projectRevision = 0, mode = 'fast', shown = PAGE;
+  let result = null, projects = [], roots = [], scanning = false, toolFilter = '', projectRevision = 0, mode = 'fast', shown = PAGE, completeResumable = false, activeMode = null;
   let sharedKeys = new Set(), sessionHistory = [], newItems = [], monitorState = null, installs = [], scanStarted = 0, scanClock = null;
 
   const inventory = () => (result?.items || []).filter(i => i.type !== 'tool');
-  const key = i => `${i.type}:${String(i.name).toLocaleLowerCase('pt-BR')}`;
+  const key = i => `${i.type}:${String(i.name).toLocaleLowerCase('pt-BR')}:${i.sha256 || i.id}`;
   const toolIdent = tool => tool === 'claude-code' ? 'claude' : tool === 'codex' ? 'codex' : 'other';
-  // Identidade visual: recurso presente em mais de uma ferramenta é compartilhado (azul neutro do Maestro).
+  // Compartilhado exige tipo, nome e hash idênticos em ferramentas distintas.
   const ident = i => sharedKeys.has(key(i)) ? 'shared' : toolIdent(i.tool);
   function indexShared() {
     const tools = new Map();
@@ -165,7 +165,7 @@
       const li = node('li'); li.setAttribute('data-ident', id); li.append(node('span', label), node('strong', n.toLocaleString('pt-BR'))); legend.append(li);
     }
     bar.classList.toggle('empty', !have || !all.length);
-    $('ovBarLabel').textContent = have ? `Recursos por ferramenta. Compartilhado: mesmo tipo e nome em mais de uma ferramenta.` : 'Nenhum inventário salvo. Os números aparecem após uma varredura.';
+    $('ovBarLabel').textContent = have ? `Recursos por ferramenta. Compartilhado: mesmo tipo, nome e conteúdo em mais de uma ferramenta.` : 'Nenhum inventário salvo. Os números aparecem após uma varredura.';
     const last = sessionHistory.find(h => !h.cancelled);
     $('ovScanState').textContent = scanning ? 'Varredura em andamento…' : last ? `${MODES[last.mode]} ${last.partial ? 'parcial' : 'concluída'} em ${when(last.at)}` : 'Nenhuma varredura registrada';
     $('ovScanDetail').textContent = last ? `${plural(last.files, 'arquivo lido', 'arquivos lidos')}, ${last.cached} do cache, ${plural(last.skipped, 'caminho ignorado', 'caminhos ignorados')}.` : 'A varredura lê só manifestos e documentos candidatos, sem executar nada.';
@@ -250,7 +250,7 @@
       body.append(edit);
     }
     body.append(node('h2', 'Duplicatas'));
-    if (twins.length) { const ul = node('ul', undefined, 'disc-twins'); for (const t of twins) { const li = node('li'); li.append(node('strong', `${toolName(t.tool)} · ${t.scope === 'global' ? 'Global' : base(t.project)}`), node('span', t.path, 'disc-path')); ul.append(li); } body.append(node('p', 'Correspondência por conteúdo ou identidade em outros locais:'), ul); }
+    if (twins.length) { const ul = node('ul', undefined, 'disc-twins'); for (const t of twins) { const li = node('li'); li.append(node('strong', `${toolName(t.tool)} · ${t.scope === 'global' ? 'Global' : base(t.project)}`), node('span', t.path, 'disc-path')); ul.append(li); } body.append(node('p', 'Correspondência pelo hash do conteúdo em outros locais:'), ul); }
     else body.append(node('p', 'Nenhuma cópia idêntica encontrada.'));
     if (i.type === 'mcp' || i.type === 'plugin') body.append(node('p', 'Comandos, argumentos e variáveis de ambiente não são exibidos.', 'disc-muted'));
     showDetails(trigger);
@@ -258,6 +258,9 @@
 
   function busy(on) {
     scanning = on; $('discScan').disabled = on; $('discCancel').classList.toggle('hidden', !on); $('discProgress').classList.toggle('hidden', !on); $('discLive').classList.toggle('hidden', !on);
+    $('discPause').classList.toggle('hidden', !on || activeMode !== 'complete');
+    $('discResume').classList.toggle('hidden', on || !completeResumable);
+    $('discDiscard').classList.toggle('hidden', on || !completeResumable);
     if (scanClock) clearInterval(scanClock);
     if (on) { scanStarted = Date.now(); $('liveDuration').textContent = '0 s'; scanClock = typeof setInterval === 'function' ? setInterval(() => { $('liveDuration').textContent = `${Math.floor((Date.now() - scanStarted) / 1000)} s`; }, 1000) : null; }
     else scanClock = null;
@@ -265,14 +268,20 @@
   }
   async function scan(chosen = mode) {
     if (scanning) return;
+    const resuming = chosen === 'resume';
+    if (resuming) chosen = 'complete';
     const revision = projectRevision, previous = result;
-    if (chosen === 'complete' && !confirm('Iniciar varredura completa de todos os discos acessíveis? Pode levar alguns minutos e não garante inventário exaustivo.')) return;
+    if (chosen === 'complete' && !resuming && completeResumable) { status('Há uma varredura completa pausada. Retome ou descarte o progresso antes de iniciar outra.', true); return; }
     if (chosen === 'custom' && !roots.length) { status('Adicione uma pasta personalizada antes de usar a varredura personalizada.', true); return; }
+    activeMode = chosen;
     busy(true); status(`Varredura ${MODES[chosen].toLocaleLowerCase('pt-BR')} em andamento…`);
     for (const id of ['liveDirs', 'liveFiles', 'liveCached', 'liveItems']) $(id).textContent = '0';
     $('liveCurrent').textContent = ''; renderRows();
     try {
-      const r = await call('discoveryGlobalScan', { mode: chosen, tools: TOOLS.map(t => t[0]), scopes: ['global', 'project'] });
+      const r = resuming ? await call('discoveryCompleteResume') : await call('discoveryGlobalScan', { mode: chosen, tools: TOOLS.map(t => t[0]), scopes: ['global', 'project'] });
+      if (!r) { status('Varredura completa não iniciada.'); return; }
+      if (chosen === 'complete') completeResumable = !!r.resumable;
+      $('discCoverage').textContent = r.stats?.queuedDirectories ? `${plural(r.stats.directories, 'pasta visitada', 'pastas visitadas')} de ${r.stats.queuedDirectories.toLocaleString('pt-BR')} enfileiradas em ${plural(r.stats.roots, 'raiz', 'raízes')}. ${plural(r.skipped.length, 'caminho omitido', 'caminhos omitidos')}. A fila pode crescer durante a leitura.` : r.stats?.directories ? `${plural(r.stats.directories, 'pasta visitada', 'pastas visitadas')}.` : '';
       if (revision !== projectRevision) status('Projetos autorizados mudaram durante a varredura. Varra de novo.');
       else {
         sessionHistory = [{ at: r.scannedAt || new Date().toISOString(), mode: chosen, cancelled: !!r.cancelled, partial: !!r.partial, files: r.stats?.files || 0, cached: r.stats?.cached || 0, items: (r.items || []).filter(i => i.type !== 'tool').length, skipped: r.skipped?.length || 0 }, ...sessionHistory].slice(0, 20);
@@ -281,11 +290,11 @@
           result = r; shown = PAGE;
           const before = new Set((previous?.items || []).map(i => i.id));
           newItems = previous ? inventory().filter(i => !before.has(i.id)) : [];
-          status(`Varredura ${r.partial ? 'parcial' : 'concluída'} às ${new Date(r.scannedAt).toLocaleTimeString('pt-BR')}: ${plural(r.stats.files, 'arquivo lido', 'arquivos lidos')}, ${r.stats.cached} do cache, ${Math.floor((Date.now() - scanStarted) / 1000)} s${r.partial ? `, ${r.skipped.length} caminhos ignorados` : ''}.`);
+          status(`Varredura ${r.resumable ? 'em lotes, pronta para retomar' : r.partial ? 'parcial' : 'concluída'} às ${new Date(r.scannedAt).toLocaleTimeString('pt-BR')}: ${plural(r.stats.files, 'arquivo lido', 'arquivos lidos')}, ${r.stats.cached} do cache, ${Math.floor((Date.now() - scanStarted) / 1000)} s${r.partial ? `, ${r.skipped.length} caminhos ignorados` : ''}.`);
         }
       }
     } catch (e) { status(`A varredura falhou: ${e.message} Tente de novo; se persistir, remova projetos muito grandes.`, true); }
-    finally { busy(false); render(); }
+    finally { busy(false); activeMode = null; render(); }
   }
   window.maestroScan = scan;
 
@@ -302,6 +311,11 @@
     sessionHistory = history.slice(0, 20).map(entry => ({ at: entry.at, mode: entry.mode, cancelled: entry.cancelled, partial: entry.partial, files: entry.files, cached: entry.cached, items: entry.items, skipped: entry.skipped, automatic: entry.automatic }));
     const auto = await call('discoveryAutoScanState').catch(() => ({ enabled: false }));
     $('discAutoScanEnabled').checked = !!auto.enabled;
+    const complete = await call('discoveryCompleteState').catch(() => ({ resumable: false }));
+    completeResumable = !!complete.resumable;
+    if (completeResumable && !scanning) $('discCoverage').textContent = `Varredura completa retomável: ${plural(complete.files, 'arquivo lido', 'arquivos lidos')}, ${plural(complete.directories, 'pasta visitada', 'pastas visitadas')}, ${plural(complete.skipped, 'caminho omitido', 'caminhos omitidos')}.`;
+    $('discResume').classList.toggle('hidden', !completeResumable);
+    $('discDiscard').classList.toggle('hidden', !completeResumable);
     renderRoots(); renderMonitor(await call('discoveryMonitorState')); render();
   }
 
@@ -311,7 +325,10 @@
   for (const [id, label] of Object.entries(STATUS)) option($('discStatusFilter'), id, label);
   for (const m of Object.keys(MODES)) $(`discMode-${m}`).onchange = () => { mode = m; };
   $('discScan').onclick = () => scan();
-  $('discCancel').onclick = () => action(async () => { if (await call('discoveryCancel')) status('Cancelando…'); });
+  $('discResume').onclick = () => scan('resume');
+  $('discPause').onclick = () => action(async () => { if (await call('discoveryCompletePause')) status('Pausando após o arquivo atual…'); });
+  $('discDiscard').onclick = () => action(async () => { if (!confirm('Descartar o progresso da varredura completa? O inventário anterior será mantido.')) return; await call('discoveryCompleteCancel'); completeResumable = false; busy(false); status('Progresso descartado. O inventário anterior foi mantido.'); });
+  $('discCancel').onclick = () => action(async () => { if (await call(activeMode === 'complete' ? 'discoveryCompleteCancel' : 'discoveryCancel')) status('Cancelando…'); });
   $('discAddProject').onclick = () => action(async () => { const before = projects.length; projects = await call('discoveryProjectAdd'); if (projects.length > before) { projectRevision++; status('Projeto autorizado. Varra de novo para incluí-lo.'); } renderProjects(); });
   $('discAddRoot').onclick = () => action(async () => { roots = await call('discoveryRootAdd'); renderRoots(); });
   $('discMonitorEnabled').onchange = () => action(async () => { try { renderMonitor(await call('discoveryMonitorSet', $('discMonitorEnabled').checked)); } catch (e) { renderMonitor(await call('discoveryMonitorState')); throw e; } });

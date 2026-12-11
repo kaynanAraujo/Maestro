@@ -10,7 +10,7 @@ const { validateChannel } = require('./ipc-schema');
 const { withQuarantineRoom } = require('./security');
 const { DiscoveryEngine, validateProject, DISCOVERY_LIMITS } = require('./discovery');
 const { DiscoveryMonitor } = require('./discovery-monitor');
-const { loadInventory, saveInventory, loadHistory, appendHistory, filterInventoryByProjects } = require('./discovery-persistence');
+const { loadInventory, saveInventory, loadHistory, appendHistory, filterInventoryByProjects, loadCheckpoint, saveCheckpoint, clearCheckpoint } = require('./discovery-persistence');
 app.setName('Maestro');
 app.setPath('userData', path.join(app.getPath('appData'), 'Maestro'));
 app.setAppUserModelId('br.com.maestro.skills');
@@ -148,13 +148,55 @@ else {
   const discoveryCache = () => path.join(app.getPath('userData'), 'descoberta-cache.json');
   const discoveryInventory = () => path.join(app.getPath('userData'), 'descoberta-inventario.json');
   const discoveryHistory = () => path.join(app.getPath('userData'), 'descoberta-historico.json');
+  const discoveryCheckpoint = () => path.join(app.getPath('userData'), 'descoberta-checkpoint.json');
   const readDiscoveryFile = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
   const persistDiscoveryHistory = entry => {
     appendHistory(discoveryHistory(), entry);
   };
   const discoveryEngine = () => (discovery ||= new DiscoveryEngine({ cache: (() => { try { return JSON.parse(fs.readFileSync(discoveryCache(), 'utf8')); } catch { return null; } })(), onProgress: progress => { if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', progress); } }));
   let lastDiscoveryItems = new Map();
+  const completeState = async () => {
+    const roots = await discoveryEngine().driveRoots({ skipped: [] });
+    const projects = [];
+    for (const project of (store.config.discoveryProjects || []).slice(0, DISCOVERY_LIMITS.projects)) {
+      try { projects.push(await validateProject(project)); } catch { /* permissão ou caminho mudou */ }
+    }
+    return loadCheckpoint(discoveryCheckpoint(), roots, projects);
+  };
+  const runCompleteBatch = async resume => {
+    const engine = discoveryEngine();
+    if (engine.controller) throw Error('Descoberta já em andamento.');
+    const state = await completeState();
+    if (resume && !state) throw Error('Nenhuma varredura completa retomável encontrada.');
+    if (!resume && state) throw Error('Há uma varredura completa pausada. Retome ou cancele antes de iniciar outra.');
+    if (!resume) {
+      const answer = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Cancelar', 'Iniciar varredura'], defaultId: 0, cancelId: 0, message: 'Varrer todos os discos acessíveis?', detail: 'A leitura será feita em lotes de até 2.000 arquivos. Resultados podem continuar parciais por permissões e limites de segurança.' });
+      if (answer.response !== 1) return null;
+    }
+    const projects = [];
+    for (const project of (store.config.discoveryProjects || []).slice(0, DISCOVERY_LIMITS.projects)) {
+      try { projects.push(await validateProject(project)); } catch { /* revogado ou inacessível */ }
+    }
+    const result = await engine.completeBatch({ state, projects, tools: state?.tools || ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'] });
+    if (result.cancelled) { clearCheckpoint(discoveryCheckpoint()); return result; }
+    store.save(discoveryCache(), engine.cache, { backup: false });
+    if (result.checkpoint) saveCheckpoint(discoveryCheckpoint(), result.checkpoint);
+    else clearCheckpoint(discoveryCheckpoint());
+    for (const item of result.items) {
+      const correction = store.config.discoveryOverrides?.[item.id];
+      if (!correction) continue;
+      try { validateChannel('discovery-classify', [item.id, correction]); }
+      catch { continue; }
+      Object.assign(item, correction, { manual: true, description: { ...item.description, purpose: correction.purpose, whenToUse: correction.whenToUse, category: correction.category, source: 'manual' } });
+    }
+    lastDiscoveryItems = new Map(result.items.map(item => [item.id, item]));
+    if (!result.checkpoint) saveInventory(discoveryInventory(), result, 'complete', store.config.discoveryProjects || []);
+    persistDiscoveryHistory({ at: result.scannedAt, mode: 'complete', cancelled: false, partial: result.partial, files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length, paused: !!result.checkpoint });
+    const { checkpoint, ...publicResult } = result;
+    return { ...publicResult, resumable: !!checkpoint };
+  };
   const runAutoDiscovery = async () => {
+    if (await completeState()) return;
     const engine = discoveryEngine();
     const roots = [];
     for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
@@ -179,6 +221,7 @@ else {
     return result;
   }));
   handle('discovery-global-scan', (async ({ mode, tools, scopes }) => {
+    if (mode === 'complete') return runCompleteBatch(false);
     const engine = discoveryEngine();
     const roots = [];
     for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
@@ -216,6 +259,13 @@ else {
   handle('discovery-history-load', (() => {
     return loadHistory(discoveryHistory());
   }));
+  handle('discovery-complete-state', (async () => {
+    const state = await completeState();
+    return state ? { resumable: true, files: state.totalFiles, items: state.items.length, directories: state.route.directories, skipped: state.skipped.length } : { resumable: false };
+  }));
+  handle('discovery-complete-resume', (() => runCompleteBatch(true)));
+  handle('discovery-complete-pause', (() => discovery?.pause() || false));
+  handle('discovery-complete-cancel', (() => { const active = discovery?.cancel() || false; clearCheckpoint(discoveryCheckpoint()); return active; }));
   handle('discovery-auto-scan-state', (() => ({ enabled: store.config.discoveryAutoScanEnabled === true })));
   handle('discovery-auto-scan-set', (enabled => {
     store.config.discoveryAutoScanEnabled = enabled;
@@ -265,6 +315,8 @@ else {
   handle('discovery-project-remove', (async dir => {
     store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir);
     store.save(store.configFile, store.config);
+    discovery?.cancel();
+    clearCheckpoint(discoveryCheckpoint());
     const persisted = loadInventory(discoveryInventory(), store.config.discoveryProjects || []);
     if (persisted) saveInventory(discoveryInventory(), persisted, persisted.mode || 'fast', store.config.discoveryProjects || []);
     for (const [id, item] of lastDiscoveryItems) if (item.project === dir) lastDiscoveryItems.delete(id);

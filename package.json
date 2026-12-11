@@ -75,6 +75,6 @@
     }
   },
   "allowScripts": {
-    "electron@39.8.10": true
+    "electron@45.6.0": true
   }
 }
