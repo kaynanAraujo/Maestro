@@ -39,6 +39,57 @@ Dados persistentes: `descoberta-cache.json` versão 3 guarda SHA-256, metadados 
 
 Consuma os contratos acima sem acoplar o layout ao mecanismo de varredura. Preserve indicação de resultado parcial, confirmação explícita do modo completo, origem da descrição e correção manual. Nenhum redesign foi feito nesta etapa.
 
+# Etapa 03 — backend, persistência e validação (2026-12-10)
+
+## Descrições
+
+- Metadados YAML multilinha são normalizados em texto seguro e preservados em `description.original` até 2.000 caracteres.
+- `description.summary` contém até 180 caracteres para uso compacto na Biblioteca.
+- `description.purpose` e `description.whenToUse` são separados; Skills e agentes recebem explicações em português brasileiro.
+- O filtro de segredos permanece ativo para URL, password, secret, token, api key, credential, bearer e prefixos `sk-`.
+- A cache passou para versão 5, invalidando entradas com o formato anterior.
+- Teste real no runtime: 457 Skills, 443 com descrição de metadado e 14 inferidas. Em relação ao baseline registrado de 416/457 Skills com descrição genérica, 402 descrições genéricas deixaram de ser genéricas nesta amostra.
+- Tradução por Ollama não foi ativada. Ollama não está instalado neste ambiente (`OLLAMA_NOT_INSTALLED`); a avaliação concluiu que exigiria uma opção opt-in explícita, endpoint local apenas 127.0.0.1/localhost, modelo instalado pelo usuário e ausência de envio externo. Não houve download, instalação, início de serviço ou envio de dados.
+
+## Descoberta e classificação
+
+- Claude Code, Codex e VS Code/Copilot são identificados pelos adapters existentes; o rótulo público de VS Code agora inclui Copilot.
+- Origem, compatibilidade, estado no disco e instalação efetiva são campos separados. `installation` distingue detecção no disco, backup, cache ou indeterminado.
+- Compartilhados continuam definidos por tipo e nome presentes em mais de uma ferramenta; duplicatas por caminho/hash/identidade permanecem distintas.
+- Correções manuais continuam indexadas por ID estável e não são perdidas pelo inventário persistente.
+- Novos recursos detectados entram no inventário e no histórico; cancelamento não publica nem persiste o resultado parcial.
+- Auditoria completa real em discos acessíveis terminou em 3.404 ms como parcial segura: 10.439 pastas, 2.000 arquivos lidos, 12.656.821 bytes, 2.057 itens e 187 caminhos omitidos. Claude 1.500, Codex 214, OpenCode 38, VS Code 14, Cursor 13 e desconhecida 275; 1.802 descrições vieram de metadados e 186 ficaram inferidas. O limite restante agora retorna resultado parcial, não lança erro bruto.
+
+## Persistência
+
+- Inventário: `<userData>/descoberta-inventario.json`, versão 1.
+- Histórico: `<userData>/descoberta-historico.json`, versão 1, até 10.000 entradas em memória; sem exclusão automática.
+- A revogação de projeto remove imediatamente itens desse projeto do arquivo persistido e evita restauração tardia.
+- Inventário/histórico malformados ou de versão incompatível falham para vazio/nulo, sem executar conteúdo ou transmitir dados.
+- Os quatro canais novos são validados por schema: `discovery-inventory-load`, `discovery-history-load`, `discovery-auto-scan-state` e `discovery-auto-scan-set`.
+- Reinício real do Electron confirmou leitura do inventário, do histórico e da opção automática.
+
+## Performance
+
+- Benchmark frio/quente isolado final:
+  - 100 recursos: 114 ms frio / 11 ms quente; 110 / 16 ms CPU; RSS 68 MiB.
+  - 500 recursos: 483 ms frio / 31 ms quente; 422 / 31 ms CPU; RSS 73–74 MiB.
+  - 2.000 recursos: 1.559 ms frio / 86 ms quente; 765 / 110 ms CPU; RSS 82 MiB.
+- V2 com 500 itens em árvore: 522 ms frio, com 519,70 ms na caminhada e 2,21 ms em descrição; 145 ms quente, com 142,45 ms na caminhada e 1,98 ms em descrição.
+- Electron real final: 1.184 arquivos lidos, 81 caminhos ignorados, 5.456 pastas. Caminhada 2.078,70 ms; adaptadores 25,55 ms; descrição 8,59 ms; cache 0,02 ms.
+- Working set total final: 539 MiB. Processos medidos: Browser 213 MiB, GPU 137 MiB, Utility 52 MiB e Tab 134 MiB.
+- O processo principal ficou em 213 MiB RSS antes/depois. Monitor ligado e varredura ativa mediram 0 ms de CPU; janela ociosa após desligar o monitor mediu 0 ms de CPU em 3 s.
+- Vazamento não foi observado nesta janela, mas 466–474 MiB é o patamar do processo Electron completo. A causa dominante observada é o processo Tab/Browser mais GPU/Utility, não o heap da Biblioteca.
+- Virtualização real não foi implementada: a Biblioteca já limita a página inicial a 150 nós e usa "Mostrar mais" paginado, com ganho não comprovado para substituir o mecanismo atual. Nenhuma virtualização arriscada foi introduzida sem benchmark específico de ganho.
+
+## Validação executada
+
+- `node --test`: 147/147.
+- `node scripts/lint.js`: sintaxe verificada em 31 arquivos.
+- `git diff --check`: sem erros.
+- `node scripts/discovery-benchmark.js`: aprovado, incluindo 2.000 recursos frio/quente.
+- `node scripts/discovery-runtime-check.js`: aprovado no Electron real, com appData isolado, sandbox ativo, monitor liga/desliga, varredura, detalhe por teclado, persistência após reinício e varredura automática opt-in.
+
 # Etapa 02 — redesign premium (Claude Code, 2026-12-08)
 
 ## Autorização de escopo

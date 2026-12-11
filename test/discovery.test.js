@@ -219,8 +219,10 @@ test('limites de leitura, cancelamento e varredura concorrente', async t => {
   assert.ok(!small.items.some(i => i.type === 'skill'));
   const few = await new DiscoveryEngine({ home, limits: { entries: 0 } }).scan({ scopes: ['global'] });
   assert.ok(few.skipped.some(s => s.reason === 'too-many-entries'));
-  await assert.rejects(new DiscoveryEngine({ home, limits: { files: 1 } }).scan({ scopes: ['global'] }), /Limite de arquivos/);
-  await assert.rejects(new DiscoveryEngine({ home, limits: { items: 2 } }).scan({ scopes: ['global'] }), /Limite de itens/);
+  const fileLimit = await new DiscoveryEngine({ home, limits: { files: 1 } }).scan({ scopes: ['global'] });
+  assert.ok(fileLimit.skipped.some(s => s.reason === 'limit'));
+  const itemLimit = await new DiscoveryEngine({ home, limits: { items: 2 } }).scan({ scopes: ['global'] });
+  assert.ok(itemLimit.skipped.some(s => s.reason === 'limit'));
   const engine = new DiscoveryEngine({ home });
   const running = engine.scan({ scopes: ['global'] });
   await assert.rejects(engine.scan(), /em andamento/);
@@ -295,7 +297,7 @@ test('adapters P1.2 inventariam caminhos oficiais e extraem só nomes MCP', asyn
   put(path.join(proj, '.agents', 'skills', 'codex-project', 'SKILL.md'), skill('codex-project'));
   const engine = new DiscoveryEngine({ home });
   const result = await engine.scan({ projects: [proj] });
-  assert.deepEqual(find(result, i => i.type === 'tool').map(i => i.name), ['Claude Code', 'Codex', 'Cursor', 'Gemini CLI', 'OpenCode', 'VS Code']);
+  assert.deepEqual(find(result, i => i.type === 'tool').map(i => i.name), ['Claude Code', 'Codex', 'Cursor', 'Gemini CLI', 'OpenCode', 'VS Code / Copilot']);
   assert.deepEqual(find(result, i => i.type === 'mcp').map(i => `${i.tool}/${i.name}`).sort(), [
     'claude-code/banco', 'claude-code/github', 'codex/docs', 'codex/meu-mcp',
     'cursor/cursorGlobal', 'cursor/cursorProject', 'gemini-cli/geminiGlobal', 'gemini-cli/geminiProject',

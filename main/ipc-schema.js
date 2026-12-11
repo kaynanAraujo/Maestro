@@ -90,7 +90,11 @@ const SCHEMAS = Object.freeze({
   'discovery-project-add': { args: [] },
   'discovery-project-remove': { args: [T.text(1024, { empty: false })] },
   'discovery-monitor-state': { args: [] },
-  'discovery-monitor-set': { args: [T.bool] }
+  'discovery-monitor-set': { args: [T.bool] },
+  'discovery-inventory-load': { args: [] },
+  'discovery-history-load': { args: [] },
+  'discovery-auto-scan-state': { args: [] },
+  'discovery-auto-scan-set': { args: [T.bool] }
 });
 
 function validateChannel(channel, args, context = {}) {

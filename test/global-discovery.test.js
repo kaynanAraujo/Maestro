@@ -34,6 +34,45 @@ test('varredura personalizada encontra recursos fora dos caminhos fixos e classi
   assert.ok(changed.items.some(i => i.name === 'Auxiliar 2'));
 });
 
+test('descrições normalizam espaços e preservam texto longo sem vazamento', async t => {
+  const root = fixture(t);
+  put(path.join(root, 'skills', 'demo', 'SKILL.md'), `---\nname: demo\ndescription: "Primeira   linha\\nSegunda parte ${'x'.repeat(520)}"\n---\ntexto`);
+  const engine = new DiscoveryEngine({ home: root, adapters: [] });
+  const result = await engine.scan({ mode: 'custom', tools: ['cursor'], roots: [root] });
+  const item = result.items.find(i => i.name === 'demo');
+  assert.equal(item.description.source, 'metadata');
+  assert.ok(item.description.original.length <= 2000);
+  assert.ok(item.description.summary.length <= 180);
+  assert.doesNotMatch(item.description.purpose, /\n/);
+  assert.doesNotMatch(item.description.purpose, /\s{2,}/);
+});
+
+test('metadados multilinha preservam original seguro e explicam uso em português', async t => {
+  const root = fixture(t);
+  put(path.join(root, 'skills', 'review', 'SKILL.md'), '---\nname: review\ndescription: |\n  Revisa código e explica riscos.\n  Sugere correções antes de alterar arquivos.\n---\ntexto');
+  const engine = new DiscoveryEngine({ home: root, adapters: [] });
+  const result = await engine.scan({ mode: 'custom', tools: ['cursor'], roots: [root] });
+  const item = result.items.find(i => i.name === 'review');
+  assert.match(item.description.original, /Revisa código/);
+  assert.match(item.description.original, /Sugere correções/);
+  assert.match(item.description.whenToUse, /Use esta skill/);
+  assert.equal(item.description.source, 'metadata');
+  assert.ok(result.stats.descriptionMetadata >= 1);
+});
+
+test('limites de arquivos e itens completos retornam varredura parcial em vez de erro', async t => {
+  const root = fixture(t);
+  for (let i = 0; i < 3; i++) {
+    put(path.join(root, `skill-${i}`, 'SKILL.md'), `---\nname: skill-${i}\ndescription: Revisa o recurso ${i}.\n---\ntexto`);
+  }
+  const engine = new DiscoveryEngine({ home: root, adapters: [], limits: { files: 1, items: 1 } });
+  const result = await engine.scan({ mode: 'custom', tools: ['cursor'], roots: [root] });
+  assert.equal(result.cancelled, false);
+  assert.equal(result.partial, true);
+  assert.ok(result.items.length <= 1);
+  assert.ok(result.skipped.some(item => item.reason === 'limit'));
+});
+
 test('links, manifesto inválido, pasta negada e cancelamento não interrompem o restante', async t => {
   const root = fixture(t);
   const safe = put(path.join(root, 'safe', 'SKILL.md'), '---\nname: Seguro\n---\ntexto');

@@ -20,7 +20,8 @@ const VALID = {
   'discovery-scan': [{ tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global'] }],
   'discovery-global-scan': [{ mode: 'fast', tools: ['codex'], scopes: ['global'] }], 'discovery-root-add': [], 'discovery-root-remove': ['D:\\projeto'],
   'discovery-classify': ['a'.repeat(32), { type: 'skill', origin: 'codex', compatibility: 'proven', status: 'installed', purpose: 'uso', whenToUse: 'quando', category: 'Geral' }],
-  'discovery-cancel': [], 'discovery-project-add': [], 'discovery-project-remove': ['D:\\projeto'], 'discovery-monitor-state': [], 'discovery-monitor-set': [true]
+  'discovery-cancel': [], 'discovery-project-add': [], 'discovery-project-remove': ['D:\\projeto'], 'discovery-monitor-state': [], 'discovery-monitor-set': [true],
+  'discovery-inventory-load': [], 'discovery-history-load': [], 'discovery-auto-scan-state': [], 'discovery-auto-scan-set': [true]
 };
 const consent = { networkConsent: true };
 const wrongTypes = sample => {

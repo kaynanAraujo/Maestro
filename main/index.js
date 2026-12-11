@@ -10,6 +10,7 @@ const { validateChannel } = require('./ipc-schema');
 const { withQuarantineRoom } = require('./security');
 const { DiscoveryEngine, validateProject, DISCOVERY_LIMITS } = require('./discovery');
 const { DiscoveryMonitor } = require('./discovery-monitor');
+const { loadInventory, saveInventory, loadHistory, appendHistory, filterInventoryByProjects } = require('./discovery-persistence');
 app.setName('Maestro');
 app.setPath('userData', path.join(app.getPath('appData'), 'Maestro'));
 app.setAppUserModelId('br.com.maestro.skills');
@@ -54,7 +55,13 @@ else {
     win.maximize();
     win.setMenuBarVisibility(false);
     win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
-    win.webContents.once('did-finish-load', () => { if (store.config.networkConsent && app.isPackaged && process.platform === 'win32' && updates.hasFeed) updates.check().catch(() => {}); });
+    win.webContents.once('did-finish-load', () => {
+      if (store.config.networkConsent && app.isPackaged && process.platform === 'win32' && updates.hasFeed) updates.check().catch(() => {});
+      if (store.config.discoveryAutoScanEnabled === true) setTimeout(() => {
+        if (!win || win.isDestroyed()) return;
+        runAutoDiscovery().catch(error => { try { store.recordError(`Varredura automática: ${error.message}`); } catch {} });
+      }, 500);
+    });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', e => e.preventDefault());
     monitor = new SkillMonitor(store, sendChange); monitor.start();
@@ -139,8 +146,32 @@ else {
   handle('update-install', (() => updates.install()));
   // Descoberta: cache de hashes em descoberta-cache.json (sem conteúdo); projetos autorizados ficam em config.discoveryProjects.
   const discoveryCache = () => path.join(app.getPath('userData'), 'descoberta-cache.json');
+  const discoveryInventory = () => path.join(app.getPath('userData'), 'descoberta-inventario.json');
+  const discoveryHistory = () => path.join(app.getPath('userData'), 'descoberta-historico.json');
+  const readDiscoveryFile = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
+  const persistDiscoveryHistory = entry => {
+    appendHistory(discoveryHistory(), entry);
+  };
   const discoveryEngine = () => (discovery ||= new DiscoveryEngine({ cache: (() => { try { return JSON.parse(fs.readFileSync(discoveryCache(), 'utf8')); } catch { return null; } })(), onProgress: progress => { if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', progress); } }));
   let lastDiscoveryItems = new Map();
+  const runAutoDiscovery = async () => {
+    const engine = discoveryEngine();
+    const roots = [];
+    for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
+      try { roots.push(await validateProject(root)); } catch { /* pasta removida ou inacessível */ }
+    }
+    const result = await engine.scan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'], projects: store.config.discoveryProjects || [], roots });
+    if (!result.cancelled) {
+      store.save(discoveryCache(), engine.cache, { backup: false });
+      lastDiscoveryItems = new Map(result.items.map(item => [item.id, item]));
+      for (const item of result.items) {
+        const correction = store.config.discoveryOverrides?.[item.id];
+        if (correction && item.type !== 'tool') Object.assign(item, correction, { manual: true, description: { ...item.description, purpose: correction.purpose, whenToUse: correction.whenToUse, category: correction.category, source: 'manual' } });
+      }
+      saveInventory(discoveryInventory(), result, 'fast', store.config.discoveryProjects || []);
+    }
+    persistDiscoveryHistory({ at: result.scannedAt || new Date().toISOString(), mode: 'fast', cancelled: !!result.cancelled, partial: !!result.partial, files: result.stats?.files || 0, cached: result.stats?.cached || 0, items: (result.items || []).filter(item => item.type !== 'tool').length, skipped: result.skipped?.length || 0, automatic: true });
+  };
   handle('discovery-scan', (async ({ tools, scopes }) => {
     const engine = discoveryEngine();
     const result = await engine.scan({ tools, scopes, projects: store.config.discoveryProjects || [] });
@@ -165,8 +196,31 @@ else {
           Object.assign(item, correction, { manual: true, description: { ...item.description, purpose: correction.purpose, whenToUse: correction.whenToUse, category: correction.category, source: 'manual' } });
         }
       }
+      saveInventory(discoveryInventory(), result, mode, store.config.discoveryProjects || []);
     }
+    persistDiscoveryHistory({
+      at: result.scannedAt || new Date().toISOString(),
+      mode,
+      cancelled: !!result.cancelled,
+      partial: !!result.partial,
+      files: result.stats?.files || 0,
+      cached: result.stats?.cached || 0,
+      items: (result.items || []).filter(item => item.type !== 'tool').length,
+      skipped: result.skipped?.length || 0
+    });
     return result;
+  }));
+  handle('discovery-inventory-load', (() => {
+    return loadInventory(discoveryInventory(), store.config.discoveryProjects || []);
+  }));
+  handle('discovery-history-load', (() => {
+    return loadHistory(discoveryHistory());
+  }));
+  handle('discovery-auto-scan-state', (() => ({ enabled: store.config.discoveryAutoScanEnabled === true })));
+  handle('discovery-auto-scan-set', (enabled => {
+    store.config.discoveryAutoScanEnabled = enabled;
+    store.save(store.configFile, store.config);
+    return { enabled };
   }));
   handle('discovery-root-add', (async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Escolha uma pasta para a varredura personalizada' });
@@ -208,5 +262,13 @@ else {
     await discoveryMonitor.projectsChanged();
     return store.config.discoveryProjects;
   }));
-  handle('discovery-project-remove', (async dir => { store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir); store.save(store.configFile, store.config); await discoveryMonitor.projectsChanged(); return store.config.discoveryProjects; }));
+  handle('discovery-project-remove', (async dir => {
+    store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir);
+    store.save(store.configFile, store.config);
+    const persisted = loadInventory(discoveryInventory(), store.config.discoveryProjects || []);
+    if (persisted) saveInventory(discoveryInventory(), persisted, persisted.mode || 'fast', store.config.discoveryProjects || []);
+    for (const [id, item] of lastDiscoveryItems) if (item.project === dir) lastDiscoveryItems.delete(id);
+    await discoveryMonitor.projectsChanged();
+    return store.config.discoveryProjects;
+  }));
 }

@@ -31,7 +31,7 @@ async function run() {
         assert.equal(result.stats.files, pass === 'cold' ? count : 0);
         assert.equal(result.stats.cached, pass === 'warm' ? count : 0);
         const used = process.cpuUsage(cpu);
-        rows.push({ count, pass, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), eventLoopBeats: beats, maxLagMs: Math.round(maxLagMs), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length });
+        rows.push({ count, pass, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), eventLoopBeats: beats, maxLagMs: Math.round(maxLagMs), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length, timingsMs: result.stats.timingsMs });
       }
     }
     const tree = path.join(root, 'v2-tree');
@@ -47,7 +47,7 @@ async function run() {
       assert.equal(result.cancelled, false); assert.equal(result.partial, false);
       assert.equal(result.items.length, 500);
       const used = process.cpuUsage(cpu);
-      rows.push({ count: 500, pass: `v2-${pass}`, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length });
+      rows.push({ count: 500, pass: `v2-${pass}`, ms: Math.round(performance.now() - start), cpuMs: Math.round((used.user + used.system) / 1000), rssMiB: Math.round(process.memoryUsage().rss / 1048576), rssDeltaMiB: Math.round((process.memoryUsage().rss - rss) / 1048576), files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length, timingsMs: result.stats.timingsMs });
     }
     console.log(JSON.stringify(rows, null, 2));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

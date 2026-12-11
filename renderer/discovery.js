@@ -1,7 +1,7 @@
 // Visão geral, Biblioteca e Central de Descoberta. Usa só os canais discovery-*, config e installHistory.
 // Todo metadado vem de arquivos de terceiros: é renderizado com textContent (via node), nunca como HTML.
 (() => {
-  const TOOLS = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['gemini-cli', 'Gemini CLI'], ['opencode', 'OpenCode'], ['vscode', 'VS Code']];
+  const TOOLS = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['gemini-cli', 'Gemini CLI'], ['opencode', 'OpenCode'], ['vscode', 'VS Code / Copilot']];
   const TYPES = [['skill', 'Skills', 'Skill'], ['agent', 'Agentes', 'Agente'], ['mcp', 'MCPs', 'MCP'], ['plugin', 'Plugins', 'Plugin'], ['command', 'Comandos', 'Comando'], ['config', 'Configurações', 'Configuração']];
   const MODES = { fast: 'Rápida', incremental: 'Incremental', custom: 'Personalizada', complete: 'Completa' };
   const COMPAT = { proven: 'Comprovada', probable: 'Provável', unknown: 'Desconhecida' };
@@ -197,7 +197,10 @@
     body.append(node('p', 'Item encontrado no disco. Isto não indica que seja seguro, verificado ou aprovado.', 'disc-note'));
     const dl = node('dl', undefined, 'disc-facts');
     const facts = [['Ferramenta', toolName(i.tool)], ['Escopo', i.scope === 'global' ? 'Global (pasta do usuário)' : `Projeto: ${i.project}`], ['Caminho', i.path], ['Versão', i.version || 'Não declarada']];
-    if (d) facts.push(['Origem', toolName(i.origin)], ['Compatibilidade', `${COMPAT[i.compatibility] || '—'}. Indica formato reconhecido, não instalação efetiva.`], ['Estado no disco', STATUS[i.status] || '—'], ['Confiança', CONFIDENCE[i.confidence] || '—'], ['Categoria', d.category || '—'], ['Descrição', SOURCE[d.source] || '—'], ['Modificado', when(i.modifiedAt)]);
+    if (d) {
+      const installation = { 'deteccao-no-disco': 'Recurso detectado no disco', indeterminada: 'Instalação efetiva indeterminada', backup: 'Backup detectado', cache: 'Cache detectado' }[i.installation] || 'Instalação efetiva indeterminada';
+      facts.push(['Origem', toolName(i.origin)], ['Compatibilidade', `${COMPAT[i.compatibility] || '—'}. Indica formato reconhecido, não instalação efetiva.`], ['Instalação efetiva', installation], ['Estado no disco', STATUS[i.status] || '—'], ['Confiança', CONFIDENCE[i.confidence] || '—'], ['Categoria', d.category || '—'], ['Descrição', SOURCE[d.source] || '—'], ['Modificado', when(i.modifiedAt)]);
+    }
     facts.push(['SHA-256', i.sha256], ['Tamanho', i.size == null ? '—' : `${i.size.toLocaleString('pt-BR')} bytes`]);
     for (const [k, v] of facts) dl.append(node('dt', k), node('dd', v || '—'));
     body.append(dl);
@@ -265,6 +268,16 @@
   async function load() {
     const config = await call('config'); projects = config.discoveryProjects || []; roots = config.discoveryRoots || [];
     installs = await call('installHistory').catch(() => []);
+    const persisted = await call('discoveryInventoryLoad').catch(() => null);
+    if (persisted && !scanning) {
+      result = persisted;
+      shown = PAGE;
+      indexShared();
+    }
+    const history = await call('discoveryHistoryLoad').catch(() => []);
+    sessionHistory = history.slice(0, 20).map(entry => ({ at: entry.at, mode: entry.mode, cancelled: entry.cancelled, partial: entry.partial, files: entry.files, cached: entry.cached, items: entry.items, skipped: entry.skipped }));
+    const auto = await call('discoveryAutoScanState').catch(() => ({ enabled: false }));
+    $('discAutoScanEnabled').checked = !!auto.enabled;
     renderRoots(); renderMonitor(await call('discoveryMonitorState')); render();
   }
 
@@ -278,6 +291,10 @@
   $('discAddProject').onclick = () => action(async () => { const before = projects.length; projects = await call('discoveryProjectAdd'); if (projects.length > before) { projectRevision++; status('Projeto autorizado. Varra de novo para incluí-lo.'); } renderProjects(); });
   $('discAddRoot').onclick = () => action(async () => { roots = await call('discoveryRootAdd'); renderRoots(); });
   $('discMonitorEnabled').onchange = () => action(async () => { try { renderMonitor(await call('discoveryMonitorSet', $('discMonitorEnabled').checked)); } catch (e) { renderMonitor(await call('discoveryMonitorState')); throw e; } });
+  $('discAutoScanEnabled').onchange = () => action(async () => {
+    const state = await call('discoveryAutoScanSet', $('discAutoScanEnabled').checked);
+    $('discAutoScanEnabled').checked = !!state.enabled;
+  });
   $('discMore').onclick = () => { shown += PAGE; renderRows(); };
   $('discDensity').onchange = () => $('discTable').classList.toggle('detailed', $('discDensity').checked);
   window.maestro.onDiscoveryMonitor(renderMonitor);

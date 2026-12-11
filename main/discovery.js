@@ -5,14 +5,32 @@ const fsp = require('node:fs').promises;
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const YAML = require('yaml');
 
 const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, entries: 500, items: 10000, projects: 50, ms: 15000 });
 const SCOPES = Object.freeze(['global', 'project']);
 // Suba ao mudar o formato da entrada ou o comportamento de qualquer parser: cache de outra versão é descartado inteiro.
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 5;
 const label = v => (typeof v === 'string' && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) ? v : null);
-const safeDescription = v => { const text = label(v); return text && !/(?:https?:\/\/|\b(?:password|secret|token|api[-_ ]?key|credential|bearer)\b|sk-[\w-]{10,})/i.test(text) ? text : null; };
+const safeDescription = v => {
+  if (typeof v !== 'string') return null;
+  const text = v.replace(/\s+/g, ' ').trim().slice(0, 2000);
+  if (!text || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  return !/(?:https?:\/\/|\b(?:password|secret|token|api[-_ ]?key|credential|bearer)\b|sk-[\w-]{10,})/i.test(text) ? text : null;
+};
+const descriptionSummary = text => {
+  if (!text) return null;
+  const first = text.split(/(?<=[.!?])\s+/u)[0] || text;
+  return first.length <= 180 ? first : `${first.slice(0, 177).trimEnd()}...`;
+};
+const descriptionPurpose = (category, name, type, description) => {
+  if (description) {
+    const summary = descriptionSummary(description);
+    if (summary) return summary;
+  }
+  return `${category} ${name}.`;
+};
 
 // Extratores devolvem só metadados não sensíveis (nome, versão, nomes de servidores). Valores nunca saem daqui.
 function frontmatter(buf) {
@@ -82,7 +100,7 @@ const ADAPTERS = Object.freeze([
     project: dir => [{ base: dir, files: [['opencode.json', 'config', 'opencodeJson'], ['opencode.jsonc', 'config']] }, { base: path.join(dir, '.opencode'), files: [['opencode.json', 'config', 'opencodeJson'], ['opencode.jsonc', 'config']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }], ['agents', 'agent', { ext: '.md' }], ['commands', 'command', { ext: '.md' }]] }]
   },
   {
-    id: 'vscode', tool: 'VS Code',
+    id: 'vscode', tool: 'VS Code / Copilot',
     global: home => [{ base: path.join(home, '.copilot'), files: [['mcp-config.json', 'config', 'mcpJson']], dirs: [['skills', 'skill', { manifest: 'SKILL.md' }]] }],
     project: dir => [{ base: path.join(dir, '.github'), files: [['copilot-instructions.md', 'config']], dirs: [['instructions', 'config', { ext: '.instructions.md' }], ['agents', 'agent', { ext: '.agent.md' }], ['prompts', 'command', { ext: '.prompt.md' }], ['skills', 'skill', { manifest: 'SKILL.md' }]] }, { base: path.join(dir, '.vscode'), files: [['mcp.json', 'config', 'vscodeMcp']] }]
   }
@@ -117,8 +135,28 @@ class DiscoveryEngine {
     if (this.controller) throw Error('Descoberta já em andamento.');
     const controller = this.controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), mode === 'complete' ? Math.max(this.limits.ms, 120000) : this.limits.ms);
-    const run = { items: [], skipped: [], seen: new Set(), twins: new Map(), files: 0, bytes: 0, cached: 0, signal: controller.signal, nextCache: {} };
-    const result = cancelled => ({ scannedAt: new Date().toISOString(), cancelled, items: run.items, skipped: run.skipped, stats: { files: run.files, bytes: run.bytes, cached: run.cached, ...(mode === 'known' ? {} : { directories: run.directories || 0 }) }, ...(mode === 'known' ? {} : { partial: cancelled || run.skipped.length > 0 }) });
+    const run = { items: [], skipped: [], seen: new Set(), twins: new Map(), files: 0, bytes: 0, cached: 0, signal: controller.signal, nextCache: {}, timings: { adapters: 0, tree: 0, describe: 0, cache: 0 } };
+    const result = cancelled => {
+      const descriptions = run.items.filter(item => item.description);
+      const metadataDescriptions = descriptions.filter(item => item.description.source === 'metadata');
+      const genericDescriptions = descriptions.filter(item => item.description.source === 'inferred');
+      return {
+        scannedAt: new Date().toISOString(),
+        cancelled,
+        items: run.items,
+        skipped: run.skipped,
+        stats: {
+          files: run.files,
+          bytes: run.bytes,
+          cached: run.cached,
+          descriptionMetadata: metadataDescriptions.length,
+          genericDescriptions: genericDescriptions.length,
+          timingsMs: Object.fromEntries(Object.entries(run.timings).map(([key, value]) => [key, Math.round(value * 100) / 100])),
+          ...(mode === 'known' ? {} : { directories: run.directories || 0 })
+        },
+        ...(mode === 'known' ? {} : { partial: cancelled || run.skipped.length > 0 })
+      };
+    };
     try {
       const valid = [];
       if (scopes.includes('project')) for (const dir of projects.slice(0, this.limits.projects)) {
@@ -130,16 +168,24 @@ class DiscoveryEngine {
         if (scopes.includes('global')) targets.push(...adapter.global(this.home).map(t => ({ ...t, scope: 'global', project: null })));
         for (const p of valid) targets.push(...adapter.project(p).map(t => ({ ...t, scope: 'project', project: p })));
         const start = run.items.length;
+        const adapterStart = performance.now();
         for (const target of targets) await this.scanTarget(adapter, target, run);
+        run.timings.adapters += performance.now() - adapterStart;
         if (run.items.length > start) {
-          if (run.items.length >= this.limits.items) throw Error('Limite de itens da descoberta excedido.');
+          if (run.items.length >= this.limits.items) {
+            run.skipped.push({ path: adapter.id, reason: 'limit' });
+            continue;
+          }
           run.items.splice(start, 0, { id: `${adapter.id}:tool`, tool: adapter.id, type: 'tool', scope: 'global', project: null, name: adapter.tool, path: null, version: null, sha256: null, size: null });
         }
       }
       if (mode !== 'known') {
         const treeRoots = mode === 'complete' ? await this.driveRoots(run) : mode === 'custom' ? roots : [this.home, ...valid, ...roots];
+        const treeStart = performance.now();
         await this.scanTrees(treeRoots, valid, tools, run, mode);
+        run.timings.tree += performance.now() - treeStart;
         const identities = new Map(), hashes = new Map();
+        const describeStart = performance.now();
         for (const item of run.items) {
           if (!TYPES.has(item.type)) continue;
           const identity = `${item.type}\0${item.name.toLowerCase()}`;
@@ -150,8 +196,11 @@ class DiscoveryEngine {
           if (!hashes.has(hash)) hashes.set(hash, item.id);
         }
         for (const item of run.items) if (TYPES.has(item.type)) this.describe(item, run.nextCache);
+        run.timings.describe += performance.now() - describeStart;
       }
+      const cacheStart = performance.now();
       this.cache = { version: CACHE_VERSION, files: run.nextCache };
+      run.timings.cache += performance.now() - cacheStart;
       return result(false);
     } catch (e) {
       if (e.code !== 'cancelled') throw e;
@@ -227,12 +276,41 @@ class DiscoveryEngine {
     const meta = nextCache[norm(item.path)] || null;
     const category = { skill: 'Skill', agent: 'Agente', mcp: 'Integração MCP', plugin: 'Plugin', command: 'Comando' }[item.type];
     const description = safeDescription(meta?.meta?.description);
+    const purpose = descriptionPurpose(category, item.name, item.type, description);
+    const summary = descriptionSummary(description);
+    const whenToUse = description
+      ? item.type === 'skill'
+        ? `Use esta skill quando: ${summary || purpose}`
+        : item.type === 'agent'
+          ? `Use este agente quando: ${summary || purpose}`
+          : `Use este recurso quando: ${summary || purpose}`
+      : item.type === 'skill'
+        ? `Use esta skill quando a tarefa precisar das instruções específicas de ${item.name}.`
+        : item.type === 'agent'
+          ? `Use este agente quando uma tarefa exigir o papel ou a especialidade de ${item.name}.`
+          : `Use este recurso quando o projeto precisar de ${purpose.toLocaleLowerCase('pt-BR')}`;
     item.origin = item.tool;
     item.compatibility = item.tool === 'unknown' ? item.type === 'skill' ? 'probable' : 'unknown' : 'proven';
     item.status = item.duplicateOf ? 'duplicate' : item.tool === 'unknown' || item.path.toLowerCase().split(/[\\/]+/).includes('cache') ? 'stored' : 'installed';
+    const parts = item.path ? item.path.toLowerCase().split(/[\\/]+/) : [];
+    item.installation = item.tool === 'unknown'
+      ? 'indeterminada'
+      : parts.includes('backup') || parts.includes('backups') || parts.includes('_backups')
+        ? 'backup'
+        : parts.includes('cache') || parts.includes('caches')
+          ? 'cache'
+          : 'deteccao-no-disco';
     item.confidence = item.tool === 'unknown' ? item.type === 'skill' ? 'medium' : 'low' : 'high';
     item.modifiedAt = meta?.mtimeMs ? new Date(meta.mtimeMs).toISOString() : null;
-    item.description = { purpose: description || `${category} ${item.name}.`, whenToUse: description ? 'Quando a finalidade descrita for necessária.' : 'Quando este recurso for pertinente à tarefa.', category, features: [{ skill: 'Instruções de tarefa', agent: 'Papel de agente', mcp: 'Servidor MCP configurado', plugin: 'Extensão declarada', command: 'Comando reutilizável' }[item.type]], source: description ? 'metadata' : 'inferred' };
+    item.description = {
+      original: description,
+      summary,
+      purpose,
+      whenToUse,
+      category,
+      features: [{ skill: 'Instruções de tarefa', agent: 'Papel de agente', mcp: 'Servidor MCP configurado', plugin: 'Extensão declarada', command: 'Comando reutilizável' }[item.type]],
+      source: description ? 'metadata' : 'inferred'
+    };
   }
 
   // A base precisa ser diretório real; link em qualquer ancestral (realpath diferente) bloqueia o alvo inteiro.
@@ -270,7 +348,10 @@ class DiscoveryEngine {
 
   // Leitura limitada: lstat (sem seguir links) → open somente leitura → fstat confere que é o mesmo arquivo.
   async read(file, st, run) {
-    if (++run.files > this.limits.files) throw Error('Limite de arquivos da descoberta excedido.');
+    if (++run.files > this.limits.files) {
+      run.files--;
+      throw fail('limit');
+    }
     if (run.bytes + st.size > this.limits.bytes) throw fail('limit');
     const handle = await fsp.open(file, 'r');
     try {
@@ -313,7 +394,10 @@ class DiscoveryEngine {
     const base = { tool: adapter.id, scope: target.scope, project: target.project, path: file, sha256: entry.sha256, size: entry.size };
     // dedup por conteúdo: mesmo tipo, nome e SHA-256 em outro lugar fica marcado como duplicata, não some.
     const push = item => {
-      if (run.items.length >= this.limits.items) throw Error('Limite de itens da descoberta excedido.');
+      if (run.items.length >= this.limits.items) {
+        run.skipped.push({ path: file, reason: 'limit' });
+        return false;
+      }
       const id = crypto.createHash('sha256').update([item.tool, item.type, item.scope, norm(item.path), item.name].join('\0')).digest('hex').slice(0, 32);
       const duplicateKey = [item.type, item.name, item.sha256].join('\0');
       const twin = run.twins.get(duplicateKey);

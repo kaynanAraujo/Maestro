@@ -1,5 +1,19 @@
 # P0 Security Foundation — estado atual
 
+## Maestro V2 — Etapa 03 (backend, 2026-12-10)
+
+- Descrições multilinha são normalizadas sem executar conteúdo: o original seguro chega a 2.000 caracteres, o resumo a 180 caracteres e a finalidade/uso explicam o recurso em português. URL, senha, segredo, token, credencial, bearer e prefixos `sk-` continuam bloqueados; a cache passou para versão 5.
+- O inventário persiste em `descoberta-inventario.json` e o histórico em `descoberta-historico.json`, ambos com versão 1. O histórico mantém até 10.000 entradas sem exclusão automática; inventário/histórico malformados não são restaurados.
+- Revogar um projeto remove seus itens do inventário persistido e filtra o arquivo ao carregar, evitando restauração após reinício.
+- Novos canais IPC: `discovery-inventory-load`, `discovery-history-load`, `discovery-auto-scan-state` e `discovery-auto-scan-set`, todos sob os schemas existentes, contexto autorizado e sandbox.
+- A varredura rápida automática é opt-in por `discoveryAutoScanEnabled`, desligada por padrão. O renderer restaura inventário e histórico ao abrir e permite ligar/desligar essa opção.
+- VS Code/Copilot é identificado como uma origem; compatibilidade, instalação efetiva, cache, backup e duplicata são campos separados. Correções manuais são preservadas.
+- Benchmark real: 2.000 recursos em 1.719 ms frio e 163 ms quente nesta máquina; V2 com 500 itens percorreu 807,96 ms na caminhada fria. Electron real teve 466 MiB de working set total e 198–206 MiB RSS no processo principal; CPU ociosa foi 0–16 ms em 3 s.
+- Auditoria completa real terminou em 3.404 ms como parcial: 10.439 pastas, 2.000 arquivos, 2.057 itens e 187 caminhos omitidos. Atingir limites agora retorna parcial em vez de lançar erro bruto.
+- Benchmark final isolado: 2.000 recursos em 1.559 ms frio e 86 ms quente; Electron final mediu 539 MiB de working set total, 213 MiB RSS no processo principal e 0 ms de CPU ociosa em 3 s.
+- Virtualização não foi ativada sem ganho comprovado: a Biblioteca já usa páginas de 150 linhas. Ollama não foi integrado; não há envio externo nem downloads automáticos.
+- Instalação, importação, atualização e restauração de Skills continuam bloqueadas. Distribuição continua bloqueada por Authenticode e não houve build, commit, push ou deploy nesta etapa.
+
 ## P2.1 — Maestro Shield Core (`main/shield.js`)
 
 - Contrato versão 1: `status`, `scanner {id,version}`, `policy {id,version}`, `coverage`, SHA-256 do inventário completo, `binding` (hash da versão do contrato, inventário, scanner, política, veredito, cobertura e achados normalizados) e achados `{severity,code,path,message}`. Validação limita a resposta já materializada a 256 KiB, 200 achados e 2.000 caracteres por mensagem; mensagens passam por `redact`. Relatórios inválidos, excessivos, com versão divergente, cobertura incompleta ou hash divergente não aprovam. O binding detecta mudanças nos dados normalizados, mas não autentica a origem do scanner; P2.2 deverá fixar a identidade e a política esperadas.
@@ -338,6 +352,10 @@ Na etapa anterior, os 9 restantes eram o `electron` (entregue; fase própria), o
 - **Baixa:** a quota da auditoria pode ser esgotada por rejeições contínuas por cerca de 50 dias; a partir daí, a auditoria para de gravar.
 
 ## Status final
+
+### Maestro V2 — Etapa 03 (backend), fechamento 2026-12-10
+
+Descrições, persistência, histórico, revogação persistente, identificação VS Code/Copilot e medição por fase foram implementados sem alterar o redesign. Não foi integrado Ollama nem virtualização, por ausência de Ollama instalado neste ambiente e ganho comprovado, respectivamente. `node --test` passou 147/147; lint, diff, benchmark e runtime real passaram. O runtime reiniciou o app, restaurou inventário/histórico e confirmou a opção automática. Nenhum commit, push, deploy ou distribuição foi feito.
 
 ### Maestro V2 — Etapa 02, fechamento (2026-12-09)
 

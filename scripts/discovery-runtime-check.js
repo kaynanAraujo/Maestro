@@ -13,6 +13,15 @@ if (process.versions.electron) {
     wc.once('did-finish-load', async () => {
       try {
         const window = BrowserWindow.fromWebContents(wc);
+        if (process.env.MAESTRO_CHECK_SECOND === '1') {
+          const inventory = await wc.executeJavaScript('window.maestro.discoveryInventoryLoad()');
+          const history = await wc.executeJavaScript('window.maestro.discoveryHistoryLoad()');
+          const auto = await wc.executeJavaScript('window.maestro.discoveryAutoScanState()');
+          report.restart = { inventory, history, auto };
+          fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report));
+          app.quit();
+          return;
+        }
         window.setMinimumSize(320, 600);
         for (let i = 0; i < 20; i++) {
           window.unmaximize(); window.setSize(460, 700);
@@ -33,6 +42,9 @@ if (process.versions.electron) {
           document.getElementById('discMonitorEnabled').click();
           await new Promise(resolve => setTimeout(resolve, 100));
           const monitorOff = !(await window.maestro.discoveryMonitorState()).value.enabled;
+          document.getElementById('discAutoScanEnabled').click();
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const autoEnabled = (await window.maestro.discoveryAutoScanState()).value.enabled;
           document.getElementById('discScan').click();
           for (let n = 0; n < 200 && !/concluída|parcial/.test(document.getElementById('discStatus').textContent); n++) await new Promise(resolve => setTimeout(resolve, 100));
           document.querySelector('nav button[data-view="library"]').click();
@@ -41,16 +53,29 @@ if (process.versions.electron) {
           const drawerOpened = !document.getElementById('detail').classList.contains('hidden');
           document.getElementById('closeDetail').click();
           return { heading: document.querySelector('#discovery h1').textContent, status: document.getElementById('discStatus').textContent,
-            sandbox: typeof process === 'undefined' && typeof require === 'undefined', monitorDefaultOff, monitorOn, monitorOff, rows: document.querySelectorAll('#discRows tr').length,
+            sandbox: typeof process === 'undefined' && typeof require === 'undefined', monitorDefaultOff, monitorOn, monitorOff, autoEnabled, rows: document.querySelectorAll('#discRows tr').length,
             drawerOpened, focusReturned: document.activeElement === row, width: innerWidth,
             controlsWithin: [...document.querySelectorAll('#discovery input, #discovery select, #discovery button')].every(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }) };
         })()`);
+        report.inventory = await wc.executeJavaScript('window.maestro.discoveryInventoryLoad()');
+        report.history = await wc.executeJavaScript('window.maestro.discoveryHistoryLoad()');
         await wc.executeJavaScript('window.maestro.discoveryMonitorSet(true)');
         const cpuBefore = process.cpuUsage(), rssBefore = process.memoryUsage().rss;
         await new Promise(resolve => setTimeout(resolve, 3000));
         const cpuAfter = process.cpuUsage(cpuBefore);
         report.resources = { monitorMainCpuMsOver3s: (cpuAfter.user + cpuAfter.system) / 1000, mainRssMiBBefore: Math.round(rssBefore / 1048576), mainRssMiBAfter: Math.round(process.memoryUsage().rss / 1048576), appWorkingSetMiB: Math.round(app.getAppMetrics().reduce((sum, m) => sum + (m.memory?.workingSetSize || 0), 0) / 1024) };
         await wc.executeJavaScript('window.maestro.discoveryMonitorSet(false)');
+        const idleCpuBefore = process.cpuUsage();
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const idleCpuAfter = process.cpuUsage(idleCpuBefore);
+        report.resources.idleMainCpuMsOver3s = (idleCpuAfter.user + idleCpuAfter.system) / 1000;
+        report.resources.processes = app.getAppMetrics().map(metric => ({
+          pid: metric.pid,
+          type: metric.type,
+          workingSetMiB: Math.round((metric.memory?.workingSetSize || 0) / 1024),
+          peakWorkingSetMiB: Math.round((metric.memory?.peakWorkingSetSize || 0) / 1024),
+          privateBytesMiB: Math.round((metric.memory?.privateBytes || 0) / 1024)
+        }));
       } catch (error) { report.errors.push(error.stack || error.message); }
       fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report));
       app.quit();
@@ -72,7 +97,13 @@ if (process.versions.electron) {
     const run = spawnSync(require('electron'), [__filename], { env, encoding: 'utf8', windowsHide: true, timeout: 50000 });
     assert.ok(fs.existsSync(out), run.stderr || String(run.error));
     const report = JSON.parse(fs.readFileSync(out, 'utf8'));
-    console.log(report);
+    fs.rmSync(out, { force: true });
+    const restartEnv = { ...env, MAESTRO_CHECK_SECOND: '1' };
+    const restartRun = spawnSync(require('electron'), [__filename], { env: restartEnv, encoding: 'utf8', windowsHide: true, timeout: 50000 });
+    assert.ok(fs.existsSync(out), restartRun.stderr || String(restartRun.error));
+    const restart = JSON.parse(fs.readFileSync(out, 'utf8'));
+    report.restart = restart.restart;
+    console.log(JSON.stringify(report, null, 2));
     assert.deepEqual(report.errors, []);
     assert.equal(report.page.heading, 'Descoberta');
     assert.match(report.page.status, /concluída|parcial/);
@@ -80,6 +111,10 @@ if (process.versions.electron) {
     assert.equal(report.page.monitorDefaultOff, true);
     assert.equal(report.page.monitorOn, true);
     assert.equal(report.page.monitorOff, true);
+    assert.equal(report.page.autoEnabled, true);
+    assert.equal(report.restart.auto.value?.enabled, true);
+    assert.equal(report.restart.inventory.ok, true);
+    assert.equal(report.restart.history.ok, true);
     assert.equal(report.page.drawerOpened, true);
     assert.equal(report.page.focusReturned, true);
     // O gerenciador de janelas pode manter a janela maximizada em sessões remotas.
