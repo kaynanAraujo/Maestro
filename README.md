@@ -40,4 +40,10 @@ node scripts/discovery-benchmark.js
 node scripts/discovery-runtime-check.js
 ```
 
-`npm.cmd run dist` exige certificado e publicador Authenticode configurados. O build também verifica assinatura válida do aplicativo, helper e instalador. Não distribua artefatos locais sem essas verificações. Veja [CHANGELOG.md](CHANGELOG.md), [NOVIDADES.md](NOVIDADES.md) e [MAESTRO_V2_HANDOFF.md](MAESTRO_V2_HANDOFF.md).
+### Build pessoal sem assinatura
+
+`npm.cmd run dist:local` gera `dist-local/win-unpacked/Maestro-Local-UNSIGNED.exe` e `dist-local/Maestro-Local-Setup-2.0.0-UNSIGNED.exe` para **uso pessoal neste computador**. O nome e a pasta distinguem esses arquivos da distribuição oficial. Eles não são publicados automaticamente nem recebem feed de atualização. O instalador local não cria atalhos nem remove `%APPDATA%\Maestro`; é possível criar um atalho pessoal para o EXE em `win-unpacked` sem executar o instalador. O aplicativo local usa a pasta de dados existente e não apaga Skills, agentes, inventário ou configurações.
+
+O pacote local **não inclui o helper nativo**. No Windows, operações que dependem dele, como mover ou excluir Skills e promover artefatos, falham fechadas. A descoberta, a biblioteca e a leitura dos dados continuam disponíveis. O pacote mantém fuses, ASAR, CSP, sandbox, `contextIsolation` e validação de IPC. Não distribua o EXE ou instalador local: não há assinatura que comprove sua origem.
+
+`npm.cmd run dist` é o build **oficial**. Ele continua exigindo certificado e publicador Authenticode configurados e verifica assinatura válida do aplicativo, helper e instalador antes de aceitar os artefatos. Veja [CHANGELOG.md](CHANGELOG.md), [NOVIDADES.md](NOVIDADES.md) e [MAESTRO_V2_HANDOFF.md](MAESTRO_V2_HANDOFF.md).

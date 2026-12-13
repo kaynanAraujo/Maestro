@@ -10,6 +10,7 @@
     "test": "node --test",
     "icon": "node scripts/generate-icon.js",
     "dist": "node scripts/require-signing.js && node scripts/build-helper.js && node scripts/prepare-build.js && npm run icon && node scripts/build-signed.js",
+    "dist:local": "node scripts/build-local.js",
     "release": "node scripts/publish-release.js"
   },
   "dependencies": {

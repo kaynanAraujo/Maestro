@@ -1,5 +1,11 @@
 # P0 Security Foundation — estado atual
 
+## Política de build local pessoal (2026-12-13)
+
+- `dist:local` é autorizado somente para uso pessoal. Artefatos `UNSIGNED` ficam em `dist-local/`, fora de `dist/` e do Git; `publish: null` evita a geração de `app-update.yml` e a chamada ao builder usa `publish: never`. Variáveis de assinatura são removidas apenas do ambiente do processo de build local, sem alteração global. O verificador exige `NotSigned` no EXE e no instalador.
+- O helper nativo privilegiado é **omitido** do ASAR e da pasta desempacotada no build local. A política fail-closed existente de `main/win-fs.js` bloqueia operações dependentes dele no Windows. O verificador local rejeita helper presente, fuses inseguros, ASAR incompleto e feed de atualização. O build oficial mantém `forceCodeSigning`, helper verificado e checagem Authenticode `Valid` do app, helper e instalador.
+- Instalar a versão local não remove `%APPDATA%\Maestro` (`deleteAppDataOnUninstall: false`). A inicialização observada exibiu 2.0.0 e inventário anterior. O instalador local não cria atalho automaticamente; foi criado atalho pessoal distinto para o EXE de `dist-local/`. Nenhum binário não assinado foi enviado ao GitHub.
+
 ## Distribuição 2.0.0 (2026-12-13)
 
 - Sem certificado Authenticode e publicador configurados (`CSC_LINK`, `CSC_KEY_PASSWORD`, `MAESTRO_PUBLISHER_NAME` ausentes); o helper existente retorna `NotSigned`. `npm run dist` recusa antes de gerar artefatos. Não há EXE/instalador 2.0.0 validado, assinatura `Valid`, atalho novo nem autorização para release binária. A configuração mantém `forceCodeSigning`, verificação de assinatura de atualização, fuses, ASAR e `deleteAppDataOnUninstall: false`.

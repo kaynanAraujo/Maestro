@@ -2,6 +2,10 @@
 
 ## 2.0.0 — 13/12/2026
 
+### Empacotamento pessoal
+
+- `dist:local` gera EXE e instalador Windows sem assinatura em `dist-local/`, identificados como locais e sem publicação ou feed de atualização. O helper nativo é excluído, bloqueando operações de arquivo que dependem dele no Windows. `dist` continua exigindo Authenticode e verificação de assinatura do aplicativo, helper e instalador.
+
 ### Descoberta e classificação
 
 - Biblioteca unificada de Skills, agentes, MCPs, plugins e comandos para Claude Code, Codex, VS Code/Copilot, Cursor, Gemini CLI e OpenCode.

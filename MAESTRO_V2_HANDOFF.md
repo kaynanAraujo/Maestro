@@ -1,5 +1,11 @@
 # Maestro V2 — Etapa 01: handoff para Claude Code
 
+## Build local sem assinatura (2026-12-13)
+
+- `npm run dist:local` gera `dist-local/win-unpacked/Maestro-Local-UNSIGNED.exe` e `dist-local/Maestro-Local-Setup-2.0.0-UNSIGNED.exe`, sem feed de atualização nem publicação automática. O instalador local não cria atalhos; um atalho pessoal separado aponta para o EXE desempacotado. A saída oficial `dist/` não foi alterada.
+- O pacote local exclui o manifesto e o binário do helper nativo. `createFsOps()` falha fechado no Windows e impede mover/excluir Skills ou promover artefatos. O verificador local exige ausência do helper, fuses exigidos e ASAR completo; o oficial ainda exige helper e assinaturas Authenticode válidas. CSP, sandbox, `contextIsolation` e esquemas IPC permanecem no mesmo código.
+- EXE local iniciado de verdade, janela exibiu 2.0.0 e restaurou o inventário existente de `%APPDATA%\Maestro`. EXE e instalador retornaram `NotSigned`; `resources/app-update.yml` e `native/` não constam no pacote local. `deleteAppDataOnUninstall: false` preservado. O build usou o Electron 45.6.0 já instalado e não baixou dependências novas.
+
 ## Documentação e distribuição (2026-12-13)
 
 - `README.md`, `CHANGELOG.md` e `NOVIDADES.md` descrevem a V2, seus limites e as validações observadas. `.gitignore` exclui `evidence/` com capturas locais.

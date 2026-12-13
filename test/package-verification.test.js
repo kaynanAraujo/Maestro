@@ -60,6 +60,37 @@ test('ASAR obrigatório, completo e sem código solto em resources/app', async t
   assert.ok(verifyPackage(path.join(app, 'nada')).failures.some(f => f.includes('Maestro.exe ausente')));
 });
 
+test('build local exige ausência do helper, enquanto o oficial continua a exigi-lo', async t => {
+  const files = ['package.json', 'main/index.js', 'preload/index.js'];
+  const local = await packaged(t, { files, helper: null });
+  assert.equal(verifyPackage(local, { requireHelper: false }).ok, true);
+  assert.ok(verifyPackage(local).failures.some(f => f.includes('Manifesto do helper')));
+  const withHelper = await packaged(t);
+  assert.ok(verifyPackage(withHelper, { requireHelper: false }).failures.some(f => f.includes('componente nativo privilegiado')));
+  assert.equal(verifyPackage(withHelper).ok, true);
+});
+
+test('configuração local separa saída, identifica artefatos e nunca publica', () => {
+  const pkg = require('../package.json'), local = require('../scripts/local-build-config');
+  const script = fs.readFileSync(path.join(root, 'scripts', 'build-local.js'), 'utf8');
+  assert.equal(local.directories.output, 'dist-local');
+  assert.equal(local.publish, null);
+  assert.match(local.win.executableName, /Local.*UNSIGNED/);
+  assert.match(local.nsis.artifactName, /Local.*UNSIGNED/);
+  assert.equal(local.win.forceCodeSigning, false);
+  assert.equal(local.win.verifyUpdateCodeSignature, true);
+  assert.equal(local.nsis.deleteAppDataOnUninstall, false);
+  assert.equal(local.nsis.createDesktopShortcut, false);
+  assert.ok(local.files.includes('!native/**'));
+  assert.ok(!local.files.some(file => file.startsWith('native/')));
+  assert.deepEqual(local.electronFuses, pkg.build.electronFuses);
+  assert.match(script, /publish: 'never'/);
+  assert.match(script, /requireHelper: false/);
+  assert.match(pkg.scripts['dist:local'], /build-local\.js/);
+  assert.match(pkg.scripts.dist, /^node scripts\/require-signing\.js/);
+  assert.equal(pkg.build.win.forceCodeSigning, true);
+});
+
 test('helper com operações de teste (hold) reprova o pacote; o binário de produção passa', async t => {
   const sha = bytes => require('node:crypto').createHash('sha256').update(bytes).digest('hex');
   const withHelper = async bytes => verifyPackage(await packaged(t, { helper: bytes, manifestSha: sha(bytes) }));

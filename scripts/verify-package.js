@@ -25,12 +25,13 @@ function verifyFuses(exe) {
   return { wire: wire.join(''), failures };
 }
 
-function verifyAsar(resources) {
+function verifyAsar(resources, { requireHelper = true } = {}) {
   const failures = [], asarFile = path.join(resources, 'app.asar');
   if (!fs.existsSync(asarFile)) return { failures: ['resources/app.asar ausente.'] };
   if (fs.existsSync(path.join(resources, 'app'))) failures.push('Pasta resources/app presente: código fora do ASAR.');
   const entries = new Set(require('@electron/asar').listPackage(asarFile).map(x => x.replace(/\\/g, '/')));
-  for (const required of ['/package.json', '/main/index.js', '/preload/index.js', '/native/fs-helper.json']) if (!entries.has(required)) failures.push(`ASAR sem ${required}.`);
+  for (const required of ['/package.json', '/main/index.js', '/preload/index.js', ...(requireHelper ? ['/native/fs-helper.json'] : [])]) if (!entries.has(required)) failures.push(`ASAR sem ${required}.`);
+  if (!requireHelper && [...entries].some(entry => entry.startsWith('/native/'))) failures.push('Build local contém componente nativo privilegiado no ASAR.');
   return { entries: entries.size, failures };
 }
 
@@ -74,15 +75,16 @@ function verifySignature(file, { publisher, platform = process.platform, run = s
   return { status: info.Status, subject: info.Subject || null, failures };
 }
 
-function verifyPackage(dir, { requireSignature = false, publisher, exeName = 'Maestro.exe', signature = verifySignature } = {}) {
+function verifyPackage(dir, { requireSignature = false, requireHelper = true, publisher, exeName = 'Maestro.exe', signature = verifySignature } = {}) {
   const exe = path.join(dir, exeName), report = { exe, failures: [] };
   if (!fs.existsSync(exe)) return { ...report, failures: [`${exeName} ausente.`] };
   try { report.fuses = verifyFuses(exe); report.failures.push(...report.fuses.failures); } catch (error) { report.failures.push(error.message); }
-  try { report.asar = verifyAsar(path.join(dir, 'resources')); report.failures.push(...report.asar.failures); } catch (error) { report.failures.push(`ASAR ilegível: ${error.message}`); }
-  report.helper = verifyHelper(path.join(dir, 'resources')); report.failures.push(...report.helper.failures);
+  try { report.asar = verifyAsar(path.join(dir, 'resources'), { requireHelper }); report.failures.push(...report.asar.failures); } catch (error) { report.failures.push(`ASAR ilegível: ${error.message}`); }
+  if (requireHelper) { report.helper = verifyHelper(path.join(dir, 'resources')); report.failures.push(...report.helper.failures); }
+  else if (fs.existsSync(path.join(dir, 'resources', 'app.asar.unpacked', 'native'))) report.failures.push('Build local contém helper nativo privilegiado fora do ASAR.');
   if (requireSignature) {
     report.signature = signature(exe, { publisher }); report.failures.push(...report.signature.failures);
-    if (fs.existsSync(report.helper.exe)) { report.helperSignature = signature(report.helper.exe, { publisher }); report.failures.push(...report.helperSignature.failures.map(x => `Helper: ${x}`)); }
+    if (requireHelper && fs.existsSync(report.helper.exe)) { report.helperSignature = signature(report.helper.exe, { publisher }); report.failures.push(...report.helperSignature.failures.map(x => `Helper: ${x}`)); }
   }
   report.ok = report.failures.length === 0;
   return report;
