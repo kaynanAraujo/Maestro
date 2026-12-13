@@ -140,6 +140,7 @@ class Store {
     const present = new Set();
     for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
       if (!dir.isDirectory() || dir.name === '_removidas') continue;
+      if (['.trash', 'learned', 'synced'].includes(dir.name) && !fs.existsSync(path.join(root, dir.name, 'SKILL.md')) && !fs.existsSync(path.join(root, dir.name, 'SKILL.md.disabled'))) continue;
       present.add(dir.name);
       try {
         const folder = this.folder(dir.name);

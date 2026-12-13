@@ -1,5 +1,22 @@
 # Maestro V2 — Etapa 01: handoff para Claude Code
 
+## Revalidação de fechamento (2026-12-13)
+
+- Diagnóstico conclusivo: o timeout de 180 s era do harness, não do motor. No perfil real, 24 varreduras rápidas percorrem 6.075 diretórios cada e reutilizam 1.292 arquivos do cache; a caminhada da árvore levou aproximadamente 3,8–7,4 s por ciclo, contra dezenas de milissegundos nos adapters. As esperas explícitas somam 30 s e ainda há uma varredura completa. O prazo global anterior era menor que a soma legítima dessas fases. A instrumentação registra início/fim de cada fase, estado de cancelamento e tempos internos sem guardar caminhos pessoais. O orçamento global agora deriva dos limites existentes do motor: 15 s por varredura rápida, 120 s para a completa, esperas explícitas e 20 s de inicialização/checagens. Os limites do motor não mudaram.
+- Reprodução isolada com 2.200 Skills temporárias: 24 varreduras, checkpoint em 2.000 e retomada até 2.200, exit 0; 16 ciclos prolongados em aproximadamente 8,6 s. Perfil real: 24 varreduras sem cancelamento, checkpoint em 2.000 e retomada até 2.212, exit 0 em 207 s. Working set total 431 MiB na primeira amostra, 517 MiB após oito ciclos, 512 MiB após ociosidade, 536 MiB após 24 ciclos e 534 MiB após ociosidade; a série não prova vazamento. Monitor foi ligado/desligado e o IPC de controle concluiu; não houve bloqueio de eventos ou IPC.
+- Fechamento: `node --test` 157/157, lint 33 arquivos, benchmark controlado aprovado (2.000: 1.072/72 ms frio/quente; 4.100: 2.220 ms em três lotes/168 ms quente), `git diff --check` limpo. `npm start` abriu a janela real; Configurações e Atualizações exibiram 2.0.0. `dist/` não foi alterado.
+
+- Harness prolongado repetido isoladamente, fora do AppContainer por ACL local preexistente, sem alterar permissões. A sonda `MAESTRO_MEMORY_PROBE=1` atingiu seu prazo interno de 180 s durante as 16 varreduras rápidas adicionais: oito varreduras anteriores concluíram; a última registrada retornou `files: 0`, `cached: 1292`. O encerramento da janela gerou `Render frame was disposed`. O relatório não alcançou a amostra de 24 ciclos nem a varredura completa. O status da interface indicava varredura cancelada e inventário anterior preservado; portanto o harness **não passou**.
+- Evidência diagnóstica: após oito varreduras, o working set total era 502 MiB; após 10 s ociosos, 413 MiB. O processo principal caiu de 211 para 136 MiB. A etapa de IPC sem varredura chegou a 433 MiB e voltou a 419 MiB após ociosidade. Esses dados não isolam vazamento de memória. A duração do perfil real (1292 arquivos em cache mais caminhada de diretórios a cada ciclo) domina o prazo do harness; não se aumentou o limite.
+- `node --test`: 157/157; `node scripts/lint.js`: 33 arquivos; `git diff --check`: sem erros; `node scripts/discovery-benchmark.js`: aprovado, 2.000 arquivos em 1.011 ms frio/65 ms quente e 4.100 em três lotes/2.140 ms. O benchmark usa árvores controladas e não substitui o harness de Electron.
+
+## Ajustes finais V2 (2026-12-11, baseline c323ad7)
+
+- Versão do código-fonte 2.0.0 em `package.json`, lockfile e novidades. A interface usa a versão do pacote no desenvolvimento e a do aplicativo no executável empacotado; a data de `dados/build.json` só aparece se pertencer à mesma versão. O build anterior não foi refeito.
+- `ELECTRON_RUN_AS_NODE=1` foi encontrado no ambiente da sessão, ausente dos escopos User e Machine do Windows. `npm start` agora remove a variável somente do processo Electron filho. Os harnesses de runtime já faziam essa limpeza. Nenhuma variável global foi alterada.
+- Na biblioteca gerenciada, `.trash`, `learned` e `synced` sem manifesto na própria raiz são diretórios auxiliares e não geram alerta. Um manifesto válido na raiz continua reconhecido; a descoberta global continua percorrendo subdiretórios desses diretórios, sujeita aos limites e às verificações de segurança habituais. Nada foi removido.
+- Validação: `node --test` 157/157; `node scripts/lint.js` 33 arquivos; `git diff --check` sem erros. Smoke no Electron real fora do AppContainer: janela carregada, IPC `about` respondeu 2.0.0, sandbox ativo e `appData` temporário; data do build antigo não exibida. O harness prolongado `scripts/discovery-runtime-check.js` abriu o Electron, mas falhou por timeout da varredura neste host e descartou o inventário parcial; não foi usado como prova de regressão aprovada.
+
 ## Escopo entregue
 
 - O núcleo de descoberta existente foi estendido; instalação, execução, Shield e layout atual permanecem nos seus fluxos anteriores.

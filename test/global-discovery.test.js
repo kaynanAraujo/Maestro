@@ -8,6 +8,14 @@ const { DiscoveryEngine } = require('../main/discovery');
 const put = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); return file; };
 const fixture = t => { const root = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-v2-')); t.after(() => fs.rmSync(root, { recursive: true, force: true })); return root; };
 
+test('descoberta mantém skills válidas abaixo de pastas auxiliares', async t => {
+  const root = fixture(t);
+  const files = ['.trash', 'learned', 'synced'].map(name => put(path.join(root, name, 'valida', 'SKILL.md'), '---\nname: valida\ndescription: Skill válida\n---\n'));
+  const engine = new DiscoveryEngine({ home: root, adapters: [] });
+  const result = await engine.scan({ mode: 'custom', tools: ['cursor'], roots: [root] });
+  for (const file of files) assert.ok(result.items.some(item => item.path === file));
+});
+
 test('varredura personalizada encontra recursos fora dos caminhos fixos e classifica evidências', async t => {
   const root = fixture(t);
   const a = put(path.join(root, 'disco-a', 'projeto', '.cursor', 'skills', 'review', 'SKILL.md'), '---\nname: Review\nversion: 2\ndescription: Revisa código.\n---\ntexto');

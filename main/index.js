@@ -129,9 +129,10 @@ else {
   handle('retention-review', (() => reviewRetention()));
   handle('config', (() => ({ ...store.config, exists: (() => { try { store.root(); return true; } catch { return false; } })() })));
   handle('about', (() => {
-    const version = app.getVersion();
+    const version = app.isPackaged ? app.getVersion() : require('../package.json').version;
     const buildFile = path.join(__dirname, '..', 'dados', 'build.json');
-    const builtAt = fs.existsSync(buildFile) ? JSON.parse(fs.readFileSync(buildFile, 'utf8')).builtAt : null;
+    const build = fs.existsSync(buildFile) ? JSON.parse(fs.readFileSync(buildFile, 'utf8')) : null;
+    const builtAt = build?.version === version ? build.builtAt : null;
     const changelog = fs.readFileSync(path.join(__dirname, '..', 'NOVIDADES.md'), 'utf8');
     const section = changelog.split(new RegExp(`^## ${version.replace(/\./g, '\\.')}[^\n]*\n`, 'm'))[1]?.split(/^## /m)[0]?.trim() || 'Nenhuma novidade registrada.';
     const skills = store.scan();

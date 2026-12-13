@@ -2,16 +2,31 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { DISCOVERY_LIMITS } = require('../main/discovery');
+// O prazo global cobre cada varredura permitida, a varredura completa e as esperas explícitas da sonda.
+const runtimeTimeoutMs = (process.env.MAESTRO_MEMORY_PROBE === '1' ? 24 : 8) * DISCOVERY_LIMITS.ms + 120000 + (process.env.MAESTRO_MEMORY_PROBE === '1' ? 30000 : 0) + 20000;
 
 if (process.versions.electron) {
   const { app, BrowserWindow, dialog } = require('electron');
+  if (process.env.MAESTRO_CHECK_FIXTURE_HOME) {
+    const { DiscoveryEngine } = require('../main/discovery');
+    DiscoveryEngine.prototype.driveRoots = async function () { return [process.env.MAESTRO_CHECK_FIXTURE_HOME]; };
+    const completeBatch = DiscoveryEngine.prototype.completeBatch;
+    DiscoveryEngine.prototype.completeBatch = function (options) {
+      if (!options.state) this.cache = { version: this.cache.version, files: {} };
+      return completeBatch.call(this, options);
+    };
+  }
   app.setPath('appData', process.env.MAESTRO_CHECK_DATA);
   const report = { errors: [] };
+  const started = Date.now();
+  const phase = (name, details = {}) => { report.phase = { name, elapsedMs: Date.now() - started, ...details }; (report.phases ||= []).push(report.phase); };
   app.on('web-contents-created', (_event, wc) => {
     wc.on('console-message', (_e, level, message) => { if (level === 3) report.errors.push(message); });
     wc.on('preload-error', (_e, file, error) => report.errors.push(`${file}: ${error.message}`));
     wc.once('did-finish-load', async () => {
       try {
+        phase('loaded');
         const window = BrowserWindow.fromWebContents(wc);
         if (process.env.MAESTRO_CHECK_SECOND === '1') {
           const inventory = await wc.executeJavaScript('window.maestro.discoveryInventoryLoad()');
@@ -74,6 +89,7 @@ if (process.versions.electron) {
             drawerOpened, focusReturned: document.activeElement === row, width: innerWidth, filterMs, domElements: document.querySelectorAll('*').length, searchMatches, sharedMatches, sorted,
             controlsWithin: [...document.querySelectorAll('#discovery input, #discovery select, #discovery button')].every(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }) };
         })()`);
+        phase('page', { status: report.page.status });
         report.inventory = await wc.executeJavaScript('window.maestro.discoveryInventoryLoad()');
         report.history = await wc.executeJavaScript('window.maestro.discoveryHistoryLoad()');
         report.layout = [];
@@ -121,11 +137,14 @@ if (process.versions.electron) {
         });
         report.repeat.push(await sample());
         for (let i = 0; i < 8; i++) {
-          const scan = await wc.executeJavaScript(`window.maestro.discoveryGlobalScan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, files: r.value?.stats?.files, cached: r.value?.stats?.cached }))`);
-          if (!scan.ok) throw Error('Varredura repetida falhou');
+          phase('repeat-start', { index: i + 1 });
+          const scan = await wc.executeJavaScript(`window.maestro.discoveryGlobalScan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, cancelled: r.value?.cancelled, files: r.value?.stats?.files, cached: r.value?.stats?.cached, directories: r.value?.stats?.directories, timingsMs: r.value?.stats?.timingsMs }))`);
+          if (!scan.ok || scan.cancelled) throw Error('Varredura repetida falhou');
           report.repeat.push({ scan, ...await sample() });
+          phase('repeat-done', { index: i + 1, scan });
         }
         if (process.env.MAESTRO_MEMORY_PROBE === '1') {
+          phase('memory-probe');
           report.probe = { afterEight: await sample() };
           await new Promise(resolve => setTimeout(resolve, 10000));
           report.probe.idleAfterEight = await sample();
@@ -134,24 +153,29 @@ if (process.versions.electron) {
           await new Promise(resolve => setTimeout(resolve, 10000));
           report.probe.idleAfterIpc = await sample();
           for (let i = 0; i < 16; i++) {
-            const scan = await wc.executeJavaScript("window.maestro.discoveryGlobalScan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, files: r.value?.stats?.files }))");
-            if (!scan.ok) throw Error('Varredura prolongada falhou');
+            phase('prolonged-start', { index: i + 1 });
+            const scan = await wc.executeJavaScript("window.maestro.discoveryGlobalScan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, cancelled: r.value?.cancelled, files: r.value?.stats?.files, cached: r.value?.stats?.cached, directories: r.value?.stats?.directories, timingsMs: r.value?.stats?.timingsMs }))");
+            if (!scan.ok || scan.cancelled) throw Error('Varredura prolongada falhou');
+            phase('prolonged-done', { index: i + 1, scan });
           }
           report.probe.afterTwentyFour = await sample();
           await new Promise(resolve => setTimeout(resolve, 10000));
           report.probe.idleAfterTwentyFour = await sample();
         }
         const originalMessageBox = dialog.showMessageBox;
+        phase('complete-start');
         dialog.showMessageBox = async () => ({ response: 1 });
         try {
           report.complete = await wc.executeJavaScript(`window.maestro.discoveryGlobalScan({ mode: 'complete', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'] }).then(r => ({ ok: r.ok, files: r.value?.stats?.files, resumable: r.value?.resumable, partial: r.value?.partial }))`);
         } finally { dialog.showMessageBox = originalMessageBox; }
+        phase('complete-done', { complete: report.complete });
       } catch (error) { report.errors.push(error.stack || error.message); }
+      phase('finished');
       fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report));
       app.quit();
     });
   });
-  setTimeout(() => { report.errors.push('timeout'); fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report)); app.quit(); }, process.env.MAESTRO_MEMORY_PROBE === '1' ? 180000 : 90000).unref();
+  setTimeout(() => { phase('timeout', { blockedAt: report.phase }); report.errors.push('timeout'); fs.writeFileSync(process.env.MAESTRO_CHECK_OUT, JSON.stringify(report)); app.quit(); }, runtimeTimeoutMs).unref();
   require('../main/index');
 } else {
   const assert = require('node:assert/strict');
@@ -161,10 +185,23 @@ if (process.versions.electron) {
   try {
     fs.mkdirSync(path.join(appData, 'Maestro'), { recursive: true });
     fs.mkdirSync(skills);
+    if (process.env.MAESTRO_CHECK_FIXTURE === '1') {
+      const home = path.join(tmp, 'home');
+      for (let bucket = 0; bucket < 5; bucket++) for (let index = 0; index < 440; index++) {
+        const dir = path.join(home, `bucket-${bucket}`, `skill-${index}`);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: fixture-${bucket}-${index}\n---\n`);
+      }
+    }
     fs.writeFileSync(path.join(appData, 'Maestro', 'configuracoes.json'), JSON.stringify({ skillsPath: skills, autoStart: false }));
     const env = { ...process.env, MAESTRO_CHECK_DATA: appData, MAESTRO_CHECK_OUT: out };
+    if (process.env.MAESTRO_CHECK_FIXTURE === '1') {
+      env.MAESTRO_CHECK_FIXTURE_HOME = path.join(tmp, 'home');
+      env.USERPROFILE = env.MAESTRO_CHECK_FIXTURE_HOME;
+      env.HOME = env.MAESTRO_CHECK_FIXTURE_HOME;
+    }
     delete env.ELECTRON_RUN_AS_NODE;
-    const run = spawnSync(require('electron'), [__filename], { env, encoding: 'utf8', windowsHide: true, timeout: process.env.MAESTRO_MEMORY_PROBE === '1' ? 185000 : 95000 });
+    const run = spawnSync(require('electron'), [__filename], { env, encoding: 'utf8', windowsHide: true, timeout: runtimeTimeoutMs + 5000 });
     assert.ok(fs.existsSync(out), run.stderr || String(run.error));
     const report = JSON.parse(fs.readFileSync(out, 'utf8'));
     fs.rmSync(out, { force: true });
@@ -173,7 +210,7 @@ if (process.versions.electron) {
     assert.ok(fs.existsSync(out), restartRun.stderr || String(restartRun.error));
     const restart = JSON.parse(fs.readFileSync(out, 'utf8'));
     report.restart = restart.restart;
-    console.log(JSON.stringify({ errors: report.errors, page: report.page, layout: report.layout, resources: report.resources, repeat: process.env.MAESTRO_MEMORY_PROBE === '1' ? [report.repeat[0], report.repeat.at(-1)] : report.repeat, probe: report.probe, inventory: { items: report.inventory.value?.items.length, partial: report.inventory.value?.partial, stats: report.inventory.value?.stats }, history: report.history.value?.length, complete: report.complete, restart: { inventory: report.restart.inventory.ok, history: report.restart.history.ok, auto: report.restart.auto.value, completeState: report.restart.completeState.value, resume: report.restart.resume } }, null, 2));
+    console.log(JSON.stringify({ errors: report.errors, phases: report.phases, page: report.page, layout: report.layout, resources: report.resources, repeat: process.env.MAESTRO_MEMORY_PROBE === '1' ? [report.repeat[0], report.repeat.at(-1)] : report.repeat, probe: report.probe, inventory: { items: report.inventory.value?.items.length, partial: report.inventory.value?.partial, stats: report.inventory.value?.stats }, history: report.history.value?.length, complete: report.complete, restart: { inventory: report.restart.inventory.ok, history: report.restart.history.ok, auto: report.restart.auto.value, completeState: report.restart.completeState.value, resume: report.restart.resume } }, null, 2));
     assert.deepEqual(report.errors, []);
     assert.equal(report.page.heading, 'Descoberta');
     assert.match(report.page.status, /concluída|parcial/);

@@ -1,5 +1,11 @@
 # Novidades do Maestro
 
+## 2.0.0 — 11/12/2026
+
+- Descoberta V2 com biblioteca de recursos, filtros, inventário persistente e varredura completa com retomada.
+- A inicialização local do Electron isola `ELECTRON_RUN_AS_NODE` herdado da sessão.
+- Pastas auxiliares na pasta de Skills deixam de gerar avisos indevidos.
+
 ## 1.6.3 — 23/11/2026
 
 - Primeiro instalador preparado para distribuição pública pelo GitHub Releases.

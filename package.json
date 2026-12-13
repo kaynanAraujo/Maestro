@@ -1,11 +1,11 @@
 {
   "name": "maestro-skills",
-  "version": "1.6.3",
+  "version": "2.0.0",
   "private": true,
   "description": "Gerenciador de skills do Claude Code",
   "main": "main/index.js",
   "scripts": {
-    "start": "electron .",
+    "start": "node scripts/start.js",
     "lint": "node scripts/lint.js",
     "test": "node --test",
     "icon": "node scripts/generate-icon.js",

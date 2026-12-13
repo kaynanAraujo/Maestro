@@ -10,7 +10,7 @@ class UpdateManager {
     this.stateFile = path.join(app.getPath('userData'), 'atualizacoes.json');
     let checkedAt = null;
     try { checkedAt = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')).checkedAt || null; } catch {}
-    this.state = { phase: this.hasFeed ? 'idle' : 'manual', version: app.getVersion(), checkedAt, availableVersion: null, notes: '', percent: 0, error: null };
+    this.state = { phase: this.hasFeed ? 'idle' : 'manual', version: app.isPackaged ? app.getVersion() : require('../package.json').version, checkedAt, availableVersion: null, notes: '', percent: 0, error: null };
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.on('checking-for-update', () => this.set({ phase: 'checking', error: null }));

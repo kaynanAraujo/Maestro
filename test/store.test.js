@@ -9,6 +9,18 @@ const seed = path.join(__dirname, '..', 'dados', 'catalogo.json');
 // Scanner sintético aprovado, vinculado ao hash do inventário (nenhum fornecedor externo).
 const approved = { scan: async (_a, inv) => ({ status: 'approved', findings: [], sha256: inv.sha256 }) };
 function setup(t) { const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-')); t.after(() => fs.rmSync(tmp, { recursive: true, force: true })); const root = path.join(tmp, 'skills'); fs.mkdirSync(root); const store = new Store(path.join(tmp, 'data'), seed); store.setPath(root); return { tmp, root, store }; }
+test('pastas auxiliares sem manifesto não geram avisos nem ocultam skills válidas na raiz', t => {
+  const { root, store } = setup(t);
+  for (const name of ['.trash', 'learned', 'synced']) fs.mkdirSync(path.join(root, name));
+  fs.mkdirSync(path.join(root, 'normal'));
+  fs.writeFileSync(path.join(root, 'normal', 'SKILL.md'), '---\nname: normal\ndescription: Válida\n---\n');
+  const scanned = store.scan();
+  assert.ok(scanned.some(s => s.name === 'normal' && s.mode === 'Automática'));
+  for (const name of ['.trash', 'learned', 'synced']) assert.ok(!scanned.some(s => s.name === name));
+  assert.deepEqual(store.takeNotices().filter(n => n.type === 'warning'), []);
+  fs.writeFileSync(path.join(root, 'learned', 'SKILL.md'), '---\nname: learned\ndescription: Válida\n---\n');
+  assert.ok(store.scan().some(s => s.name === 'learned' && s.mode === 'Automática'));
+});
 test('modos, desfazer, perfis, importação bloqueada, remoção e restauração', async t => {
   const { tmp, root, store } = setup(t);
   store.add('teste', 'Descrição de teste', 'Corpo da skill');

@@ -1,5 +1,20 @@
 # P0 Security Foundation — estado atual
 
+## Revalidação de fechamento (2026-12-13)
+
+- Diagnóstico posterior: o harness prolongado passou com fixture temporária e perfil real depois de corrigido seu prazo global, agora calculado a partir dos limites existentes de cada operação. Nenhum limite do scanner, ACL, sandbox, CSP, schema IPC ou política de mutação foi relaxado. No perfil real, 24 varreduras rápidas concluíram sem cancelamento; a varredura completa pausou com checkpoint em 2.000 arquivos e retomou após reinício até 2.212. O total de 207 s excede os antigos 180 s por soma de fases legítimas, principalmente caminhada de 6.075 diretórios a cada ciclo. O perfil real permaneceu em appData temporário; nenhum dado pessoal foi incluído na instrumentação.
+- Verificação final: 157 testes, lint, benchmark e `git diff --check` aprovados. `npm start` abriu a janela 2.0.0. Evidências locais com caminhos pessoais ficaram fora do commit.
+
+- 157 testes passaram, incluindo regressões de sandbox, IPC, quarentena, assinatura, helper e bloqueios de mutação. Lint (33 arquivos), `git diff --check` e benchmark isolado passaram. Não houve alteração de ACL, limite de varredura, mecanismo de segurança ou `dist/`.
+- A execução prolongada do Electron fora do AppContainer local atingiu o prazo interno de 180 s durante varreduras repetidas no perfil real; o inventário parcial foi descartado. O harness não foi aprovado e a validação de runtime permanece pendente. O benchmark controlado não reproduziu timeout. Nenhum limite foi aumentado.
+
+## Ajustes finais V2 (2026-12-11)
+
+- A inicialização local de desenvolvimento remove `ELECTRON_RUN_AS_NODE` somente do ambiente do processo Electron filho. Isso evita interpretar o binário como Node quando a sessão herda a variável, sem modificar configurações User ou Machine do Windows. O aplicativo empacotado conserva os fuses de segurança.
+- O scanner da biblioteca ignora somente `.trash`, `learned` e `synced` sem `SKILL.md` ou `SKILL.md.disabled` na própria raiz. A descoberta global mantém a travessia dessas pastas e suas proteções contra links, caminhos inseguros, limites e conteúdo sensível. Nenhuma pasta, Skill ou dado é apagado.
+- A versão 2.0.0 no desenvolvimento vem do pacote; a versão empacotada vem de `app.getVersion()`. Metadado de build antigo não é apresentado como atual. Distribuição continua dependente de assinatura Authenticode válida e verificada.
+- Smoke com Electron real e dados temporários confirmou `about.version=2.0.0`, sandbox ativo e janela carregada. O harness de descoberta prolongada chegou a abrir o Electron, mas expirou durante a varredura e falhou; permanece pendente sua repetição em condições estáveis. Nenhuma ACL, variável global ou dado do usuário foi alterado.
+
 ## Maestro V2 — Etapa 03 (backend, 2026-12-10)
 
 - Descrições multilinha são normalizadas sem executar conteúdo: o original seguro chega a 2.000 caracteres, o resumo a 180 caracteres e a finalidade/uso explicam o recurso em português. URL, senha, segredo, token, credencial, bearer e prefixos `sk-` continuam bloqueados; a cache passou para versão 5.
