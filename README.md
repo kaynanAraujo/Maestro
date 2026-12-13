@@ -1,51 +1,49 @@
 # Maestro
 
-Aplicativo de desktop para Windows que gerencia skills do Claude Code. Permite escolher o modo de cada skill, manter perfis, consultar histórico e instalar skills de repositórios confiáveis.
+Aplicativo de desktop para Windows que organiza Skills do Claude Code e descobre recursos locais de assistentes de programação. A versão **2.0.0** está validada no código-fonte; sua distribuição em EXE permanece bloqueada até assinatura Authenticode válida do aplicativo, do helper e do instalador.
 
-![Painel do Maestro 1.6.2 com skills e atualização concluída](capturas/painel-publico-1.6.2.png)
+## Descoberta V2
 
-## Requisitos
+A **Biblioteca** reúne Skills, agentes, servidores MCP, plugins e comandos encontrados para Claude Code, Codex, VS Code/Copilot, Cursor, Gemini CLI e OpenCode. Busca nome, descrição, categoria e ferramenta; combina filtros, ordenação e visualizações compacta ou detalhada. Os detalhes mostram procedência, compatibilidade, estado no disco, escopo, duplicatas e descrições, com opção de copiar informações. Detecção e compatibilidade **não equivalem a aprovação de segurança**.
 
-- Windows 10 ou 11.
-- Node.js LTS e npm para desenvolver ou gerar o instalador. A instalação de skills pela internet também precisa de Node.js.
-- Git no `PATH` para verificar e atualizar skills vindas de repositórios.
-- Claude Code para usar as skills gerenciadas.
+Os modos **rápido** e **incremental** percorrem a pasta pessoal, projetos autorizados e pastas personalizadas; o incremental reaproveita o cache. O modo **personalizado** lê apenas as pastas escolhidas. O modo **completo** exige confirmação e considera unidades fixas e removíveis acessíveis informadas pelo Windows; unidades de rede e tipos desconhecidos são omitidos. A leitura completa ocorre em lotes de até 2.000 arquivos, com progresso, pausa, cancelamento e checkpoint retomável após reiniciar. Limites de tempo, profundidade, permissões e exclusões podem deixar o inventário **parcial**, com motivos visíveis. Não há garantia de cobertura exaustiva.
 
-## Instalação e desenvolvimento
+O inventário e o histórico de varreduras são restaurados ao abrir o aplicativo. O histórico retém até 10.000 registros, limitado também a 4 MiB. A descoberta automática rápida e o monitor local são opcionais e começam desligados. Cancelamentos preservam o inventário anterior. A interface distingue novos recursos, compartilhamentos, backups e correções manuais persistentes.
 
-Para usar o aplicativo sem preparar o ambiente de desenvolvimento, baixe `Maestro-Setup-1.6.3.exe` na [página de Releases](https://github.com/kaynanAraujo/Maestro/releases) e execute o instalador no Windows. O instalador desta versão não tem assinatura digital; o Windows pode mostrar um aviso sobre o editor desconhecido. Confira se o download veio da página oficial do projeto.
+Descrições usam metadados locais quando disponíveis e, nos demais casos, inferências por tipo e nome. Exibem resumo, finalidade, orientação de uso e categoria. Orientações geradas pelo aplicativo estão em português brasileiro; **tradução integral dos metadados originais não está disponível**. O filtro de segredos reduz exposição de credenciais, sem promessa de detectar todo texto sensível.
 
-Para instalar uma versão posterior, baixe o novo instalador na mesma página e execute-o por cima da instalação atual. Seus dados ficam em `%APPDATA%\Maestro`.
+## Interface e segurança
 
-No PowerShell, a partir da pasta do projeto:
+A identidade visual usa azul metálico para o Maestro, laranja e cobre para Claude Code, e grafite e prata para Codex. O painel mostra métricas do inventário, alertas e atalhos para a descoberta. A interface adapta-se de 360 a 1440 px, aceita navegação por teclado e respeita a preferência por movimento reduzido.
+
+A descoberta é passiva: não executa arquivos encontrados nem envia conteúdo à rede. O Electron mantém CSP, sandbox, `contextIsolation` e validação de IPC. Projetos revogados deixam de integrar o inventário persistido. Importação, instalação, atualização e restauração de Skills dependem de um scanner aprovado; **sem ele, essas ações permanecem bloqueadas**. A rede começa desligada e exige consentimento para recursos que a usem.
+
+O monitor e as descrições têm limites documentados em [SECURITY-P0.md](SECURITY-P0.md). O crescimento de memória sob varreduras repetidas ainda está em observação; as medições atuais não isolam vazamento.
+
+## Desenvolvimento
+
+Requer Windows 10/11, Node.js, npm e Git. Após obter o projeto e suas dependências já definidas no lockfile:
 
 ```powershell
 npm.cmd ci
 npm.cmd start
 ```
 
-O Maestro usa `%USERPROFILE%\.claude\skills` por padrão. É possível escolher outra pasta em **Configurações**. O catálogo inicial está em `dados/catalogo.json`; dados pessoais, perfis e backups da aplicação ficam em `%APPDATA%\Maestro`.
+O Maestro usa `%USERPROFILE%\.claude\skills` por padrão. A pasta gerenciada pode ser escolhida em **Configurações**. Inventário, histórico, perfis, configurações e backups ficam em `%APPDATA%\Maestro` e não fazem parte do repositório. O instalador NSIS está configurado para instalação por usuário, sem apagar esses dados na desinstalação.
 
-## Uso
-
-No painel, selecione **Automática**, **Só manual** ou **Desligada** para cada skill. Em **Só manual**, use o comando `/nome-da-skill` mostrado no card ou no Guia de comandos. Use **Perfis** para guardar conjuntos de modos e **Histórico** para restaurar alterações. Reinicie a sessão do Claude Code para que ele reconheça mudanças nas skills.
-
-Em **Adicionar skill**, você pode criar uma skill, importar uma pasta ou instalar de um repositório HTTPS confiável. Revise a prévia antes de instalar: skills de terceiros podem executar código. O painel também detecta skills adicionadas ou removidas fora do Maestro.
-
-Quando o Maestro conhece a origem de uma skill, o card pode mostrar **Atualização disponível**. Use **Atualizar** no card ou **Atualizar todas** no topo. A atualização mantém o modo e os dados do catálogo, cria um backup e pede confirmação se houver alterações locais ou se a instalação antiga não tiver uma versão de referência registrada.
-
-## Verificações e build
+Verificações locais:
 
 ```powershell
-npm.cmd run lint
-npm.cmd test
-npm.cmd run dist
+node --test
+node scripts/lint.js
+node scripts/discovery-benchmark.js
+node scripts/discovery-runtime-check.js
 ```
 
-`lint` verifica a sintaxe dos arquivos JavaScript; `test` executa os testes com o runner do Node.js. `dist` gera ícones e um instalador NSIS em `dist/Maestro-Setup-VERSÃO.exe`. O build atualiza `dados/build.json` e `release-manifest.json` e pode arquivar instaladores anteriores em `dist/anteriores`. Esses arquivos gerados não entram no Git. O script `release` publica no GitHub Releases e exige credenciais e certificado; use-o somente para uma publicação deliberada.
+### Build pessoal sem assinatura
 
-## Contribuição
+`npm.cmd run dist:local` gera `dist-local/win-unpacked/Maestro-Local-UNSIGNED.exe` e `dist-local/Maestro-Local-Setup-2.0.0-UNSIGNED.exe` para **uso pessoal neste computador**. O nome e a pasta distinguem esses arquivos da distribuição oficial. Eles não são publicados automaticamente nem recebem feed de atualização. O instalador local não cria atalhos nem remove `%APPDATA%\Maestro`; é possível criar um atalho pessoal para o EXE em `win-unpacked` sem executar o instalador. O aplicativo local usa a pasta de dados existente e não apaga Skills, agentes, inventário ou configurações.
 
-Abra uma issue para discutir mudanças maiores. Para contribuir com código, faça uma branch, mantenha as alterações focadas, atualize os testes quando o comportamento mudar e execute lint, testes e build antes de propor um pull request. Para uma nova versão, atualize `package.json`, `package-lock.json` e `NOVIDADES.md`; o build confere a versão com o código. Não inclua dados de `%APPDATA%`, credenciais, backups, instaladores ou `node_modules`.
+O pacote local **não inclui o helper nativo**. No Windows, operações que dependem dele, como mover ou excluir Skills e promover artefatos, falham fechadas. A descoberta, a biblioteca e a leitura dos dados continuam disponíveis. O pacote mantém fuses, ASAR, CSP, sandbox, `contextIsolation` e validação de IPC. Não distribua o EXE ou instalador local: não há assinatura que comprove sua origem.
 
-Veja [LEIAME.md](LEIAME.md) para mais detalhes de uso e [NOVIDADES.md](NOVIDADES.md) para o histórico de versões.
+`npm.cmd run dist` é o build **oficial**. Ele continua exigindo certificado e publicador Authenticode configurados e verifica assinatura válida do aplicativo, helper e instalador antes de aceitar os artefatos. Veja [CHANGELOG.md](CHANGELOG.md), [NOVIDADES.md](NOVIDADES.md) e [MAESTRO_V2_HANDOFF.md](MAESTRO_V2_HANDOFF.md).

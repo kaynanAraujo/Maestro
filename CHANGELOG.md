@@ -1,0 +1,36 @@
+# Histórico de mudanças
+
+## 2.0.0 — 13/12/2026
+
+### Empacotamento pessoal
+
+- `dist:local` gera EXE e instalador Windows sem assinatura em `dist-local/`, identificados como locais e sem publicação ou feed de atualização. O helper nativo é excluído, bloqueando operações de arquivo que dependem dele no Windows. `dist` continua exigindo Authenticode e verificação de assinatura do aplicativo, helper e instalador.
+
+### Descoberta e classificação
+
+- Biblioteca unificada de Skills, agentes, MCPs, plugins e comandos para Claude Code, Codex, VS Code/Copilot, Cursor, Gemini CLI e OpenCode.
+- Varreduras rápida, incremental, personalizada e completa. A completa considera unidades fixas e removíveis acessíveis, omite rede e tipos desconhecidos, trabalha em lotes de até 2.000 arquivos e permite pausa, cancelamento e retomada por checkpoint após reiniciar.
+- Progresso, inventário parcial e motivos de omissão visíveis. Cache, inventário, histórico e correções manuais persistentes.
+- Separação entre origem, compatibilidade, estado no disco e instalação efetiva. Identificação de duplicatas, compartilhamentos, backups e escopos.
+- Resumos e descrições extraídos de metadados ou inferidos localmente; finalidade, orientação de uso e categorias. Orientações geradas em português brasileiro e filtro de indícios de segredos.
+
+### Experiência visual
+
+- Painel de métricas e alertas, busca e filtros combináveis, ordenação, modos compacto e detalhado, painel de procedência e cópia de informações.
+- Identidade visual azul metálico do Maestro, laranja e cobre de Claude Code, grafite e prata de Codex. Layout validado entre 360 e 1440 px, acessibilidade por teclado e suporte a movimento reduzido.
+
+### Segurança e estabilidade
+
+- Descoberta passiva, sem executar conteúdo encontrado. CSP, sandbox, `contextIsolation`, validação de IPC, limites de leitura e revogação de projetos mantidos.
+- Inicialização local corrigida quando a sessão herda `ELECTRON_RUN_AS_NODE`; `.trash`, `learned` e `synced` sem manifesto na raiz deixam de gerar avisos indevidos.
+- Harness Electron prolongado instrumentado e com prazo global calculado dos limites das operações, sem ampliar os limites do scanner.
+
+### Validação e limites
+
+- 157/157 testes; lint em 33 arquivos; Electron real aprovado, com 24 varreduras em 207 s e retomada da varredura completa de 2.000 para 2.212 arquivos. Na revalidação final, oito varreduras e a retomada passaram novamente. Benchmark final: 2.000 recursos em 1.184/90 ms e 4.100 em 2.306/214 ms, frio/quente, em árvores controladas; tempos variam entre execuções.
+- Cobertura parcial é possível. Tradução integral dos metadados não está disponível. O consumo de memória em varreduras repetidas permanece em observação.
+- **Distribuição bloqueada:** faltam certificado e configuração Authenticode para assinar e validar aplicativo, helper e instalador. Nenhum EXE 2.0.0 é publicado por este registro.
+
+## 1.6.3 — 23/11/2026
+
+- Preparação do instalador NSIS e tratamento de atualização manual quando não há feed configurado.
