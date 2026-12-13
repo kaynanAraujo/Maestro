@@ -1,5 +1,11 @@
 # P0 Security Foundation — estado atual
 
+## Distribuição 2.0.0 (2026-12-13)
+
+- Sem certificado Authenticode e publicador configurados (`CSC_LINK`, `CSC_KEY_PASSWORD`, `MAESTRO_PUBLISHER_NAME` ausentes); o helper existente retorna `NotSigned`. `npm run dist` recusa antes de gerar artefatos. Não há EXE/instalador 2.0.0 validado, assinatura `Valid`, atalho novo nem autorização para release binária. A configuração mantém `forceCodeSigning`, verificação de assinatura de atualização, fuses, ASAR e `deleteAppDataOnUninstall: false`.
+- A documentação pública agora separa código-fonte 2.0.0 de distribuição assinada e declara limites de cobertura, tradução e memória. `evidence/` foi ignorado no Git; dados pessoais não devem entrar nos commits enviados.
+- Validação separada desta etapa: 157/157 testes, lint em 33 arquivos, `git diff --check`, benchmark e harness Electron real aprovados. O harness preservou sandbox e isolamento de `appData`, fez oito varreduras rápidas e retomou o checkpoint de 2.000 até 2.212 arquivos. A guarda de assinatura retornou erro antes do build, conforme a política; nenhum instalador novo foi gerado.
+
 ## Revalidação de fechamento (2026-12-13)
 
 - Diagnóstico posterior: o harness prolongado passou com fixture temporária e perfil real depois de corrigido seu prazo global, agora calculado a partir dos limites existentes de cada operação. Nenhum limite do scanner, ACL, sandbox, CSP, schema IPC ou política de mutação foi relaxado. No perfil real, 24 varreduras rápidas concluíram sem cancelamento; a varredura completa pausou com checkpoint em 2.000 arquivos e retomou após reinício até 2.212. O total de 207 s excede os antigos 180 s por soma de fases legítimas, principalmente caminhada de 6.075 diretórios a cada ciclo. O perfil real permaneceu em appData temporário; nenhum dado pessoal foi incluído na instrumentação.

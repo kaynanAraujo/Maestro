@@ -1,5 +1,12 @@
 # Maestro V2 — Etapa 01: handoff para Claude Code
 
+## Documentação e distribuição (2026-12-13)
+
+- `README.md`, `CHANGELOG.md` e `NOVIDADES.md` descrevem a V2, seus limites e as validações observadas. `.gitignore` exclui `evidence/` com capturas locais.
+- A configuração NSIS mantém instalação por usuário, atalho de desktop e `deleteAppDataOnUninstall: false`; os arquivos em `%APPDATA%\Maestro` não são parte do build. O helper local está `NotSigned` e `CSC_LINK`, `CSC_KEY_PASSWORD` e `MAESTRO_PUBLISHER_NAME` não estão configurados nesta sessão. A guarda de build recusa a geração do EXE/instalador 2.0.0; nenhum atalho novo foi criado e `dist/` permanece intacto.
+- O código-fonte pode ser publicado sem release de distribuição. Qualquer publicação deve excluir dados pessoais, caches, evidências locais, dependências e artefatos de build. Assinatura válida do app, helper e instalador continua condição para uma release binária.
+- Revalidação desta etapa, comandos separados: `node --test` 157/157, lint 33 arquivos, `git diff --check` sem erros, benchmark (2.000 arquivos: 1.184/90 ms frio/quente; 4.100: 2.306 ms em três lotes/214 ms quente), `node scripts/discovery-runtime-check.js` exit 0. O Electron real concluiu oito varreduras rápidas, checkpoint em 2.000 arquivos e retomada até 2.212 após reiniciar. Tempos de benchmark variam entre execuções.
+
 ## Revalidação de fechamento (2026-12-13)
 
 - Diagnóstico conclusivo: o timeout de 180 s era do harness, não do motor. No perfil real, 24 varreduras rápidas percorrem 6.075 diretórios cada e reutilizam 1.292 arquivos do cache; a caminhada da árvore levou aproximadamente 3,8–7,4 s por ciclo, contra dezenas de milissegundos nos adapters. As esperas explícitas somam 30 s e ainda há uma varredura completa. O prazo global anterior era menor que a soma legítima dessas fases. A instrumentação registra início/fim de cada fase, estado de cancelamento e tempos internos sem guardar caminhos pessoais. O orçamento global agora deriva dos limites existentes do motor: 15 s por varredura rápida, 120 s para a completa, esperas explícitas e 20 s de inicialização/checagens. Os limites do motor não mudaram.
