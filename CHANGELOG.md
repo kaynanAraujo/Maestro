@@ -2,6 +2,14 @@
 
 ## 2.0.1 — 25/12/2026
 
+### Revisão técnica (limites, retomada e classificação)
+
+- O teto de 10.000 recursos passou a 50.000 e continua relatado como omissão quando atingido. Pastas com mais de 500 itens deixam de ser descartadas: o teto por pasta é 100.000 e o processamento é retomável. Cada lote também para em 10.000 pastas, para gravar o progresso.
+- O estágio dos caminhos declarados retoma no lote seguinte em vez de ser cortado em 2.000 arquivos.
+- Ao reiniciar com uma completa pausada, a biblioteca mostra o que já foi descoberto sem sobrescrever o inventário válido. O inventário final é gravado antes de apagar o checkpoint. Cada lote envia à interface só os recursos novos.
+- Instalação: o registro do Claude Code prova o que está instalado; catálogo de marketplace, cache, pasta temporária, lixeira e backup aparecem como armazenados. Nas cópias idênticas, o original é a cópia declarada ou instalada.
+- `package.json` interno de plugin deixou de contar como plugin.
+
 ### Interface
 
 - Menu reduzido a sete telas. A tela "Skills do Claude Code" foi incorporada a "Skills e agentes"; modo, anotações, categoria e remoção ficam no painel lateral, só para skills gerenciadas.

@@ -1,7 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { COMPLETE_DEPTH } = require('./discovery');
+const { COMPLETE_DEPTH, DISCOVERY_LIMITS } = require('./discovery');
+// Inventário e checkpoint com o teto de recursos cabem aqui; acima disso o arquivo é recusado.
+const MAX_DISCOVERY_BYTES = 256 * 1024 * 1024;
 
 const INVENTORY_VERSION = 1;
 const HISTORY_VERSION = 1;
@@ -37,7 +39,7 @@ function filterInventoryByProjects(data, authorizedProjects) {
 }
 
 function loadInventory(file, authorizedProjects) {
-  return filterInventoryByProjects(readJson(file, null), authorizedProjects);
+  return filterInventoryByProjects(readJson(file, null, MAX_DISCOVERY_BYTES), authorizedProjects);
 }
 
 function saveInventory(file, result, mode, authorizedProjects) {
@@ -70,10 +72,11 @@ const within = (file, root) => projectKey(file) === projectKey(root) || projectK
 
 function loadCheckpoint(file, allowedRoots, authorizedProjects) {
   let data;
-  data = readJson(file, null);
+  data = readJson(file, null, MAX_DISCOVERY_BYTES);
   if (data?.version !== 1 || !data.route || !Array.isArray(data.roots) || !Array.isArray(data.route.queue) || !Array.isArray(data.route.visited) || !Array.isArray(data.items) || !Array.isArray(data.skipped) || !Array.isArray(data.seen)) return null;
-  if (data.roots.length > 26 || data.route.queue.length > 100000 || data.route.visited.length > 100000 || data.items.length > 10000 || data.skipped.length > 100000 || data.seen.length > 100000) return null;
-  if (!Number.isSafeInteger(data.route.cursor) || data.route.cursor < 0 || data.route.cursor > data.route.queue.length || !Number.isSafeInteger(data.route.index) || data.route.index < 0 || data.route.index > 500) return null;
+  if (data.roots.length > 26 || data.route.queue.length > 100000 || data.route.visited.length > 100000 || data.items.length > DISCOVERY_LIMITS.items || data.skipped.length > 100000 || data.seen.length > 2 * DISCOVERY_LIMITS.items) return null;
+  if (!Number.isSafeInteger(data.route.cursor) || data.route.cursor < 0 || data.route.cursor > data.route.queue.length || !Number.isSafeInteger(data.route.index) || data.route.index < 0 || data.route.index > DISCOVERY_LIMITS.entries) return null;
+  if (data.adaptersPending !== undefined && typeof data.adaptersPending !== 'boolean') return null;
   if (![data.totalFiles, data.totalBytes, data.totalCached, data.route.directories].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 1000000000)) return null;
   if (!data.roots.every(root => typeof root === 'string' && path.isAbsolute(root) && allowedRoots.some(allowed => projectKey(root) === projectKey(allowed)))) return null;
   if (!data.route.queue.every(entry => entry && typeof entry.dir === 'string' && path.isAbsolute(entry.dir) && entry.dir.length <= 1024 && Number.isSafeInteger(entry.depth) && entry.depth >= 0 && entry.depth <= COMPLETE_DEPTH && data.roots.some(root => within(path.resolve(entry.dir), root)))) return null;

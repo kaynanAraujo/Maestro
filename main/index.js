@@ -187,8 +187,6 @@ else {
     const result = await running;
     if (result.cancelled || completeStop === 'cancel') { clearCheckpoint(discoveryCheckpoint()); return { ...result, cancelled: true, checkpoint: null }; }
     store.save(discoveryCache(), engine.cache, { backup: false });
-    if (result.checkpoint) saveCheckpoint(discoveryCheckpoint(), result.checkpoint);
-    else clearCheckpoint(discoveryCheckpoint());
     for (const item of result.items) {
       const correction = store.config.discoveryOverrides?.[item.id];
       if (!correction) continue;
@@ -197,19 +195,27 @@ else {
       Object.assign(item, correction, { manual: true, description: { ...item.description, purpose: correction.purpose, whenToUse: correction.whenToUse, category: correction.category, source: 'manual' } });
     }
     lastDiscoveryItems = new Map(result.items.map(item => [item.id, item]));
+    // O inventário final é gravado antes de apagar o checkpoint: uma queda entre os dois não perde a varredura.
+    if (result.checkpoint) saveCheckpoint(discoveryCheckpoint(), result.checkpoint);
+    else { saveInventory(discoveryInventory(), result, 'complete', store.config.discoveryProjects || []); clearCheckpoint(discoveryCheckpoint()); }
     return result;
   };
   const runComplete = async resume => {
     busyGuard();
     completeRunning = true; completeStop = null;
     try {
+      const sent = new Set();
       let result = await runBatches(runCompleteBatch, {
         resume, stopped: () => completeStop,
-        onBatch: (batch, number) => { if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', { batch: number, snapshot: batch.items, stats: batch.stats }); }
+        // Só os recursos novos cruzam o IPC a cada lote; o resultado final leva a lista inteira.
+        onBatch: (batch, number) => {
+          const fresh = batch.items.filter(item => !sent.has(item.id));
+          for (const item of fresh) sent.add(item.id);
+          if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', { batch: number, snapshot: fresh, stats: batch.stats });
+        }
       });
       if (!result) return null;
       if (completeStop === 'cancel') result = { ...result, cancelled: true, checkpoint: null };
-      else if (!result.checkpoint) saveInventory(discoveryInventory(), result, 'complete', store.config.discoveryProjects || []);
       persistDiscoveryHistory({ at: result.scannedAt || new Date().toISOString(), mode: 'complete', cancelled: !!result.cancelled, partial: !!result.partial, files: result.stats?.files || 0, cached: result.stats?.cached || 0, items: (result.items || []).filter(item => item.type !== 'tool').length, skipped: result.skipped?.length || 0, paused: !!result.checkpoint, directories: result.stats?.directories || 0, durationMs: result.stats?.elapsedMs || 0, batches: result.batches || 0 });
       const { checkpoint, ...publicResult } = result;
       return { ...publicResult, resumable: !!checkpoint };
@@ -222,6 +228,8 @@ else {
     for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
       try { roots.push(await validateProject(root)); } catch { /* pasta removida ou inacessível */ }
     }
+    // Sem await entre esta checagem e o scan: a completa pode ter começado durante as esperas acima.
+    if (completeRunning) return;
     const result = await engine.scan({ mode: 'fast', tools: ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'], scopes: ['global', 'project'], projects: store.config.discoveryProjects || [], roots });
     if (!result.cancelled) {
       store.save(discoveryCache(), engine.cache, { backup: false });
@@ -283,7 +291,8 @@ else {
   }));
   handle('discovery-complete-state', (async () => {
     const state = await completeState();
-    return state ? { resumable: true, files: state.totalFiles, items: state.items.length, directories: state.route.directories, skipped: state.skipped.length } : { resumable: false };
+    // snapshot: o que já foi descoberto aparece na biblioteca após reiniciar, sem tocar no inventário válido.
+    return state ? { resumable: true, files: state.totalFiles, items: state.items.length, directories: state.route.directories, skipped: state.skipped.length, snapshot: completeRunning ? [] : state.items } : { resumable: false };
   }));
   handle('discovery-complete-resume', (() => runComplete(true)));
   handle('discovery-complete-pause', (() => { if (completeRunning) completeStop = 'pause'; return discovery?.pause() || completeRunning; }));

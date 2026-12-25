@@ -380,6 +380,20 @@ Na etapa anterior, os 9 restantes eram o `electron` (entregue; fase própria), o
 
 ## Status final
 
+### 2.0.1 — revisão técnica: limites, retomada e classificação (2026-12-25)
+
+Limites alterados: recursos 10.000 → 50.000; itens por pasta 500 → 100.000 (retomável); novo orçamento de 10.000 pastas por lote; leitura de inventário e checkpoint 64 → 256 MiB. Inalterados: 2.000 arquivos, 64 MiB e 8 MiB por arquivo por lote, 100.000 pastas, profundidade 16, 500 nomes por manifesto.
+
+Endurecimento: a pasta é reconferida depois de listada; cada arquivo aberto precisa manter o mesmo caminho real; a descoberta automática confere de novo se a completa começou. O `installPath` do registro do Claude Code só é usado como comparação de prefixo dentro de `~/.claude/plugins` e nunca é aberto.
+
+Revisão somente leitura do diff: achado um laço sem fim possível no estágio retomável quando a leitura de um lote inteiro falhava; corrigido e coberto por teste. Não houve mudança de dependências nem nova auditoria de dependências.
+
+Riscos residuais:
+- TOCTOU **não** foi eliminado. Uma pasta trocada por junction e restaurada entre a abertura e a conferência do caminho real ainda passa; fechar isso exige abertura por handle no módulo nativo.
+- Um registro de plugins adulterado pode rotular como instalado algo dentro de `~/.claude/plugins`. O rótulo não autoriza execução nem instalação.
+- O checkpoint é reescrito inteiro a cada lote; o custo cresce com o inventário.
+- `readdir` carrega a listagem inteira em memória antes de qualquer teto.
+
 ### 2.0.1 — varredura completa contínua e interface (2026-12-25)
 
 Mudanças que tocam limites: a completa continua os lotes sozinha após a confirmação única; profundidade subiu de 9 para 16; o checkpoint aceita essa profundidade; a lista de omitidos é limitada a 40.000 com contagem do excedente. Inalterados: 2.000 arquivos e 64 MiB por lote, 8 MiB por arquivo, 500 entradas por pasta, 100.000 pastas, 10.000 itens, recusa de links/hardlinks, exclusão de unidades de rede, revalidação de permissões a cada lote, leitura passiva, CSP, sandbox, `contextIsolation`, schemas IPC e canais do preload. Nenhum canal ou dependência nova. Importação, instalação, atualização e restauração de Skills seguem bloqueadas. Metadados continuam renderizados por `textContent`. TOCTOU não foi eliminado. Validação: `node --test` 166/166, lint, `git diff --check`, benchmark e Electron real em árvore controlada. Distribuição segue bloqueada sem Authenticode.

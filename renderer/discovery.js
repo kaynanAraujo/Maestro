@@ -12,7 +12,7 @@
   const REASONS = { link: 'Link ou junction', hardlink: 'Hardlink', 'too-large': 'Arquivo acima do limite', 'too-many-entries': 'Pasta com itens demais', 'directory-limit': 'Limite de pastas', 'depth-limit': 'Limite de profundidade', policy: 'Sistema, dependências, build ou cache', 'item-limit': 'Limite de recursos', 'revoked-project': 'Projeto revogado', 'invalid-json': 'JSON inválido', missing: 'Pasta não encontrada', 'unsafe-project': 'Pasta de projeto recusada', changed: 'Arquivo mudou na leitura', 'not-file': 'Não é arquivo', 'not-directory': 'Não é pasta', 'network-drive': 'Unidade de rede', 'unknown-drive': 'Tipo de unidade desconhecido', limit: 'Limite de leitura', EPERM: 'Sem permissão', EACCES: 'Sem permissão', EBUSY: 'Arquivo em uso' };
   // Grupos do relatório. Motivo fora das listas é falha real.
   const GROUPS = [['intentional', 'Exclusões intencionais', ['policy', 'network-drive', 'unknown-drive', 'revoked-project']], ['denied', 'Sem permissão', ['EACCES', 'EPERM']], ['links', 'Links', ['link', 'hardlink', 'unsafe-project', 'not-file', 'not-directory']], ['limits', 'Limites', ['limit', 'item-limit', 'too-large', 'too-many-entries', 'directory-limit', 'depth-limit']], ['errors', 'Erros', []]];
-  const PAGE = 60; // shortcut: paginação + content-visibility em vez de virtualização; DOM limitado até 10.000 itens.
+  const PAGE = 60; // shortcut: paginação + content-visibility em vez de virtualização; o DOM só recebe o que foi pedido.
   const REPORT_PAGE = 50;
   const toolName = id => TOOLS.find(t => t[0] === id)?.[1] || (id === 'unknown' ? 'Origem não identificada' : id);
   const toolIdent = id => TOOLS.find(t => t[0] === id)?.[2] || 'other';
@@ -67,7 +67,8 @@
     if (i.managed?.missing) return 'missing';
     if (i.duplicateOf) return 'duplicate';
     if (i.status === 'active' || i.status === 'incompatible') return i.status;
-    if (i.installation === 'cache' || i.installation === 'backup') return 'stored';
+    if (i.installation === 'registro') return 'installed';
+    if (['cache', 'backup', 'catalogo', 'temporario', 'lixeira'].includes(i.installation)) return 'stored';
     return i.tool === 'unknown' || i.tree ? 'found' : 'installed';
   }
   const tone = value => $('scanPanel').setAttribute('data-tone', value);
@@ -131,18 +132,22 @@
     for (const c of [...new Set(inventory().map(i => i.description?.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'))) option(sel, c, c);
     sel.value = [...sel.options].some(o => o.value === keep) ? keep : '';
   }
+  // Texto de busca e chave de ordenação são montados uma vez por item; render() descarta quando os dados mudam.
+  let searchText = new WeakMap();
+  const collate = new Intl.Collator('pt-BR').compare;
   function filtered() {
     const words = lower($('discSearch').value).split(/\s+/).filter(Boolean), type = $('discType').value, scope = $('discScope').value, project = $('discProject').value;
     const category = $('discCategory').value, origin = $('discOrigin').value, state = $('discStatusFilter').value, skillMode = $('discSkillMode').value;
     // Todas as palavras precisam aparecer, em qualquer campo.
-    const matches = i => { if (!words.length) return true; const text = lower([i.name, i.path, toolName(i.tool), typeName(i.type), i.description?.purpose, i.description?.original, i.description?.category, i.description?.whenToUse].filter(Boolean).join(' ')); return words.every(w => text.includes(w)); };
+    const matches = i => { if (!words.length) return true; let text = searchText.get(i); if (text === undefined) searchText.set(i, text = lower([i.name, i.path, toolName(i.tool), typeName(i.type), i.description?.purpose, i.description?.original, i.description?.category, i.description?.whenToUse].filter(Boolean).join(' '))); return words.every(w => text.includes(w)); };
     const items = inventory().filter(i => (!toolFilter || i.tool === toolFilter) && (type ? i.type === type : i.type !== 'config') && (state === 'missing' || !i.managed?.missing) && (!scope || i.scope === scope) && (!project || i.project === project) && (!$('discSharedOnly').checked || isShared(i))
       && (!category || i.description?.category === category) && (!origin || (i.origin || i.tool) === origin) && (!state || stateOf(i) === state) && (!skillMode || i.managed?.mode === skillMode) && matches(i));
     const visible = state === 'duplicate' ? items : collapse(items);
     const sort = $('discSort').value;
-    const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR');
+    const byName = (a, b) => collate(a.name, b.name);
     // Sem ordenação escolhida e com busca, quem casa no nome vem primeiro.
-    const rank = i => words.length && words.every(w => lower(i.name).includes(w)) ? 0 : 1;
+    const inName = new Set(words.length ? visible.filter(i => { const name = lower(i.name); return words.every(w => name.includes(w)); }) : []);
+    const rank = i => inName.has(i) ? 0 : 1;
     visible.sort((a, b) => sort === 'modified' ? (b.modifiedAt || '').localeCompare(a.modifiedAt || '') || byName(a, b)
       : sort === 'tool' ? toolName(a.tool).localeCompare(toolName(b.tool), 'pt-BR') || byName(a, b)
         : sort === 'name-desc' ? byName(b, a) : rank(a) - rank(b) || byName(a, b));
@@ -260,7 +265,7 @@
   }
   window.renderOverview = () => { merged = null; renderOverview(); };
 
-  function render() { merged = null; indexShared(); renderTools(); renderProjects(); renderCategories(); renderCards(); renderPartial(); renderSkipped(); renderSession(); renderOverview(); }
+  function render() { merged = null; searchText = new WeakMap(); indexShared(); renderTools(); renderProjects(); renderCategories(); renderCards(); renderPartial(); renderSkipped(); renderSession(); renderOverview(); }
   window.renderLibrary = render;
 
   function details(i, trigger) {
@@ -277,7 +282,7 @@
       body.append(node('h2', 'Quando utilizar'), node('p', d.whenToUse || '—'));
     }
     const dl = node('dl', undefined, 'disc-facts');
-    const installation = { 'deteccao-no-disco': 'Detectado no disco', indeterminada: 'Indeterminada', backup: 'Backup', cache: 'Cache' }[i.installation] || 'Indeterminada';
+    const installation = { 'deteccao-no-disco': 'Detectado no disco', indeterminada: 'Indeterminada', backup: 'Backup', cache: 'Cache', registro: 'Instalado, segundo o registro do Claude Code', catalogo: 'Catálogo de marketplace (disponível, não instalado)', temporario: 'Pasta temporária', lixeira: 'Lixeira' }[i.installation] || 'Indeterminada';
     const facts = [['Localização', i.path], ['Escopo', i.scope === 'global' ? 'Global (pasta do usuário)' : `Projeto: ${i.project}`], ['Versão', i.version || 'Não declarada']];
     if (d) facts.push(['Compatibilidade', `${COMPAT[i.compatibility] || '—'}. Indica formato reconhecido, não instalação efetiva.`], ['Instalação', installation], ['Confiança', CONFIDENCE[i.confidence] || '—'], ['Categoria', d.category || '—'], ['Segurança', 'Não avaliada pelo Maestro Shield. Encontrado não significa aprovado.']);
     for (const [k, v] of facts) dl.append(node('dt', k), node('dd', v || '—'));
@@ -425,6 +430,10 @@
     if (completeResumable && !scanning) status(`Varredura completa retomável: ${plural(complete.files, 'arquivo lido', 'arquivos lidos')}, ${plural(complete.directories, 'pasta visitada', 'pastas visitadas')}.`);
     $('discResume').classList.toggle('hidden', !completeResumable);
     $('discDiscard').classList.toggle('hidden', !completeResumable);
+    if (complete.snapshot?.length && !scanning && !result?.resumable) {
+      const ids = new Set(complete.snapshot.map(i => i.id));
+      result = { skipped: [], ...result, resumable: true, items: [...complete.snapshot, ...(result?.items || []).filter(i => !ids.has(i.id))] };
+    }
     renderRoots(); renderMonitor(await call('discoveryMonitorState')); render();
   }
 
@@ -439,7 +448,7 @@
   $('libScanAll').onclick = () => scan('complete');
   $('discResume').onclick = () => scan('resume');
   $('discPause').onclick = () => action(async () => { if (await call('discoveryCompletePause')) status('Pausando após o arquivo atual…'); });
-  $('discDiscard').onclick = () => action(async () => { if (!confirm('Descartar o progresso da varredura completa? O inventário anterior será mantido.')) return; await call('discoveryCompleteCancel'); completeResumable = false; busy(false); status('Progresso descartado. O inventário anterior foi mantido.'); });
+  $('discDiscard').onclick = () => action(async () => { if (!confirm('Descartar o progresso da varredura completa? O inventário anterior será mantido.')) return; await call('discoveryCompleteCancel'); completeResumable = false; newItems = []; result = await call('discoveryInventoryLoad').catch(() => null); busy(false); render(); status('Progresso descartado. O inventário anterior foi mantido.'); });
   $('discCancel').onclick = () => action(async () => { if (await call(activeMode === 'complete' ? 'discoveryCompleteCancel' : 'discoveryCancel')) status('Cancelando…'); });
   $('discAddProject').onclick = () => action(async () => { const before = projects.length; projects = await call('discoveryProjectAdd'); if (projects.length > before) { projectRevision++; status('Projeto autorizado. Varra de novo para incluí-lo.'); } renderProjects(); });
   $('discAddRoot').onclick = () => action(async () => { roots = await call('discoveryRootAdd'); renderRoots(); });

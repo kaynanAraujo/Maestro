@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const os = require('node:os');
-const { DiscoveryEngine, ADAPTERS, validateProject } = require('./discovery');
+const { DiscoveryEngine, ADAPTERS, DISCOVERY_LIMITS, validateProject } = require('./discovery');
 
 const VERSION = 1, MAX_WATCHERS = 256, MAX_HISTORY = 200, DEBOUNCE_MS = 750, RECONCILE_MS = 5 * 60 * 1000;
 // JSON inválido mantém o item e o hash; só os nomes MCP somem. Qualquer outro motivo torna a varredura incompleta.
@@ -22,7 +22,7 @@ class DiscoveryMonitor {
     this.state = { version: VERSION, baseline: null, history: [] };
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (saved.version === VERSION && (saved.baseline === null || Array.isArray(saved.baseline)) && Array.isArray(saved.history) && saved.baseline?.length <= 10000 && saved.history.length <= MAX_HISTORY && saved.baseline?.every(validItem) !== false && saved.history.every(c => c && ['added', 'modified', 'removed'].includes(c.type) && typeof c.at === 'string' && c.at.length <= 40 && validItem(c.item))) this.state = saved;
+      if (saved.version === VERSION && (saved.baseline === null || Array.isArray(saved.baseline)) && Array.isArray(saved.history) && saved.baseline?.length <= DISCOVERY_LIMITS.items && saved.history.length <= MAX_HISTORY && saved.baseline?.every(validItem) !== false && saved.history.every(c => c && ['added', 'modified', 'removed'].includes(c.type) && typeof c.at === 'string' && c.at.length <= 40 && validItem(c.item))) this.state = saved;
     } catch { /* baseline incompatível ou ausente: novo baseline sem alertas retroativos */ }
     const authorized = new Set(store.config.discoveryProjects || []);
     this.state.baseline = this.state.baseline?.filter(i => i.scope !== 'project' || authorized.has(i.project)) || null;

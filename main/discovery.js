@@ -10,10 +10,14 @@ const YAML = require('yaml');
 const { enumerateWindowsDrives } = require('./windows-drives');
 const { categoryFor } = require('./catalog');
 
-const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, entries: 500, items: 10000, projects: 50, ms: 15000 });
+const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, // entries/items são tetos de memória, não de lote: acima deles o excedente é relatado, nunca omitido em silêncio.
+// Cada lote é limitado por files, bytes, batchDirectories e pelo relógio; a posição dentro da pasta fica no checkpoint.
+entries: 100000, items: 50000, batchDirectories: 10000, projects: 50, ms: 15000 });
+// Servidores MCP e plugins declarados num único arquivo.
+const NAMES_CAP = 500;
 const SCOPES = Object.freeze(['global', 'project']);
 // Suba ao mudar o formato da entrada ou o comportamento de qualquer parser: cache de outra versão é descartado inteiro.
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 7;
 // O checkpoint recusa listas enormes; o excedente vira contagem por motivo, nunca some.
 const SKIPPED_CAP = 40000;
 // A completa vai mais fundo que os demais modos; links são recusados, então não há ciclo.
@@ -44,7 +48,7 @@ function frontmatter(buf) {
   if (!m) return {};
   try { const y = YAML.parse(m[1], { maxAliasCount: 0 }) || {}; return { name: label(y.name), version: label(y.version == null ? null : String(y.version)), description: safeDescription(y.description) }; } catch { return {}; }
 }
-const names = list => [...new Set(list)].filter(n => /^[\w.@-]{1,120}$/.test(n)).slice(0, DISCOVERY_LIMITS.entries);
+const names = list => [...new Set(list)].filter(n => /^[\w.@-]{1,120}$/.test(n)).slice(0, NAMES_CAP);
 const mcpChildren = value => names(value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []).map(name => ({ type: 'mcp', name }));
 const PARSERS = {
   frontmatter: buf => ({ meta: frontmatter(buf) }),
@@ -56,7 +60,8 @@ const PARSERS = {
   claudePlugins: buf => {
     try {
       const j = JSON.parse(buf.toString('utf8'));
-      return { children: names(Object.keys(j?.plugins || {})).map(name => ({ type: 'plugin', name, version: label([j.plugins[name]].flat()[0]?.version) })) };
+      const installPaths = Object.values(j?.plugins || {}).flat().map(entry => entry?.installPath).filter(p => typeof p === 'string' && p.length <= 1024 && path.isAbsolute(p)).slice(0, NAMES_CAP);
+      return { installPaths, children: names(Object.keys(j?.plugins || {})).map(name => ({ type: 'plugin', name, version: label([j.plugins[name]].flat()[0]?.version) })) };
     } catch { return { error: 'invalid-json' }; }
   }
 };
@@ -118,6 +123,39 @@ const SOURCE_DIRS = { '.claude': 'claude-code', '.codex': 'codex', '.cursor': 'c
 const TYPES = new Set(['skill', 'agent', 'mcp', 'plugin', 'command']);
 const fail = code => Object.assign(Error(code), { code });
 const aborted = signal => { if (signal?.aborted) throw fail('cancelled'); };
+const under = (file, root) => norm(file).startsWith(norm(root) + path.sep);
+
+// Onde o arquivo está diz o que ele é: instalado, catálogo disponível, cópia de trabalho ou descarte.
+function placement(item, installed) {
+  const parts = item.path ? item.path.toLowerCase().split(/[\\/]+/) : [];
+  if (parts.includes('.trash')) return 'lixeira';
+  if (parts.includes('backup') || parts.includes('backups') || parts.includes('_backups')) return 'backup';
+  if (item.path && installed.some(root => under(item.path, root))) return 'registro';
+  if (item.tool === 'unknown') return 'indeterminada';
+  if (parts.includes('.tmp')) return 'temporario';
+  if (parts.includes('cache') || parts.includes('caches')) return 'cache';
+  const plugins = parts.indexOf('plugins');
+  if (plugins >= 0 && (parts[plugins + 1] === 'marketplaces' || parts[plugins + 1] === 'bundled-marketplaces')) return 'catalogo';
+  return 'deteccao-no-disco';
+}
+const NOT_INSTALLED = new Set(['lixeira', 'backup', 'temporario', 'cache', 'catalogo']);
+// Menor vence: a cópia declarada ou registrada é o original; catálogo, cache e descarte são as cópias.
+const originalRank = item => !item.tree && !NOT_INSTALLED.has(item.installation) ? 0 : ['registro', 'deteccao-no-disco', 'indeterminada', 'catalogo', 'cache', 'temporario', 'backup', 'lixeira'].indexOf(item.installation) + 1;
+function markDuplicates(items) {
+  const best = new Map(), keyOf = item => `${item.type}\0${item.sha256}\0${['mcp', 'plugin'].includes(item.type) ? item.name : ''}`;
+  for (const item of items) {
+    if (!TYPES.has(item.type)) continue;
+    const key = keyOf(item), current = best.get(key);
+    if (!current || originalRank(item) < originalRank(current)) best.set(key, item);
+  }
+  for (const item of items) {
+    if (!TYPES.has(item.type)) continue;
+    const original = best.get(keyOf(item));
+    if (original === item) { delete item.duplicateOf; delete item.duplicateBasis; }
+    else { item.duplicateOf = original.id; item.duplicateBasis = 'hash'; }
+    if (!item.manual) item.status = item.duplicateOf ? 'duplicate' : NOT_INSTALLED.has(item.installation) || item.installation === 'indeterminada' ? 'stored' : 'installed';
+  }
+}
 
 // Pasta de projeto autorizada: absoluta, diretório real (sem link em nenhum ancestral), nunca raiz de unidade nem a home.
 async function validateProject(dir, home = os.homedir()) {
@@ -149,32 +187,32 @@ class DiscoveryEngine {
     const omitted = { ...state?.omitted };
     try {
       route = state?.route || { queue: (roots || await this.driveRoots(run)).map(dir => ({ dir: path.resolve(dir), depth: 0 })), cursor: 0, index: 0, visited: [], directories: 0 };
-      if (!state) for (const adapter of this.adapters.filter(item => tools.includes(item.id))) {
+      let adaptersPending = false;
+      if (!state || state.adaptersPending) for (const adapter of this.adapters.filter(item => tools.includes(item.id))) {
         const targets = [...adapter.global(this.home).map(target => ({ ...target, scope: 'global', project: null })), ...projects.flatMap(project => adapter.project(project).map(target => ({ ...target, scope: 'project', project })))];
         const first = run.items.length;
         for (const target of targets) {
           try { await this.scanTarget(adapter, target, run); }
-          catch (e) { if (e.code !== 'batch-limit') throw e; run.skipped.push({ path: target.base, reason: 'limit' }); break; }
+          catch (e) { if (e.code !== 'batch-limit') throw e; adaptersPending = true; break; }
         }
-        if (run.items.length > first && run.items.length < this.limits.items) run.items.splice(first, 0, { id: `${adapter.id}:tool`, tool: adapter.id, type: 'tool', scope: 'global', project: null, name: adapter.tool, path: null, version: null, sha256: null, size: null });
+        if (run.items.length > first && run.items.length < this.limits.items && !run.items.some(item => item.id === `${adapter.id}:tool`)) run.items.splice(first, 0, { id: `${adapter.id}:tool`, tool: adapter.id, type: 'tool', scope: 'global', project: null, name: adapter.tool, path: null, version: null, sha256: null, size: null });
+        // Lote cheio no meio dos caminhos declarados: o próximo lote repete o estágio (arquivos já vistos não são relidos).
+        if (adaptersPending) break;
       }
-      await this.scanTrees([], projects, tools, run, 'complete', route);
-      const hashes = new Map();
-      for (const item of run.items) {
-        if (!TYPES.has(item.type)) continue;
-        const key = `${item.type}\0${item.sha256}\0${['mcp', 'plugin'].includes(item.type) ? item.name : ''}`;
-        if (hashes.has(key)) { item.duplicateOf = hashes.get(key); item.duplicateBasis = 'hash'; }
-        else { delete item.duplicateOf; delete item.duplicateBasis; hashes.set(key, item.id); }
-        if (!item.description) this.describe(item, run.nextCache);
-      }
+      if (!adaptersPending) await this.scanTrees([], projects, tools, run, 'complete', route);
+      const installed = this.installedRoots(run.nextCache);
+      for (const item of run.items) if (TYPES.has(item.type) && !item.description) this.describe(item, run.nextCache, installed);
+      markDuplicates(run.items);
       const files = { ...this.cache.files, ...run.nextCache };
       this.cache = { version: CACHE_VERSION, files: route.finished ? Object.fromEntries([...run.seen].filter(key => files[key]).map(key => [key, files[key]])) : files };
       const totalFiles = (state?.totalFiles || 0) + run.files;
       const totalBytes = (state?.totalBytes || 0) + run.bytes;
       const totalCached = (state?.totalCached || 0) + run.cached;
+      // O estágio de adapters repetido volta a relatar as mesmas omissões.
+      if (state?.adaptersPending) run.skipped = [...new Map(run.skipped.map(skip => [`${skip.path}\0${skip.reason}`, skip])).values()];
       for (const skip of run.skipped.splice(SKIPPED_CAP)) omitted[skip.reason] = (omitted[skip.reason] || 0) + 1;
       const elapsedMs = (state?.elapsedMs || 0) + Math.round(performance.now() - started);
-      const next = route.cursor < route.queue.length && !route.finished ? { version: 1, omitted, elapsedMs, route, items: run.items, skipped: run.skipped, seen: [...run.seen], totalFiles, totalBytes, totalCached, directories: route.directories, tools, projects, excluded: run.excluded, roots: route.queue.filter(q => q.depth === 0).map(q => q.dir) } : null;
+      const next = adaptersPending || (route.cursor < route.queue.length && !route.finished) ? { version: 1, adaptersPending, omitted, elapsedMs, route, items: run.items, skipped: run.skipped, seen: [...run.seen], totalFiles, totalBytes, totalCached, directories: route.directories, tools, projects, excluded: run.excluded, roots: route.queue.filter(q => q.depth === 0).map(q => q.dir) } : null;
       return { scannedAt: new Date().toISOString(), cancelled: false, paused: !!this.pauseRequested, partial: !!next || run.skipped.length > 0, items: run.items, skipped: run.skipped, omitted, stats: { elapsedMs, files: totalFiles, batchFiles: run.files, bytes: totalBytes, cached: totalCached, directories: route.directories, queuedDirectories: route.queue.length, roots: (roots || state?.roots || []).length, durationMs: Math.round(performance.now() - started), remainingDirectories: Math.max(0, route.queue.length - route.cursor) }, checkpoint: next };
     } catch (e) {
       if (e.code !== 'cancelled') throw e;
@@ -235,15 +273,10 @@ class DiscoveryEngine {
         const treeStart = performance.now();
         await this.scanTrees(treeRoots, valid, tools, run, mode);
         run.timings.tree += performance.now() - treeStart;
-        const hashes = new Map();
         const describeStart = performance.now();
-        for (const item of run.items) {
-          if (!TYPES.has(item.type)) continue;
-          const hash = `${item.type}\0${item.sha256}\0${['mcp', 'plugin'].includes(item.type) ? item.name : ''}`;
-          if (hashes.has(hash)) { item.duplicateOf = hashes.get(hash); item.duplicateBasis = 'hash'; }
-          if (!hashes.has(hash)) hashes.set(hash, item.id);
-        }
-        for (const item of run.items) if (TYPES.has(item.type)) this.describe(item, run.nextCache);
+        const installed = this.installedRoots(run.nextCache);
+        for (const item of run.items) if (TYPES.has(item.type)) this.describe(item, run.nextCache, installed);
+        markDuplicates(run.items);
         run.timings.describe += performance.now() - describeStart;
       }
       const cacheStart = performance.now();
@@ -281,9 +314,10 @@ class DiscoveryEngine {
     let directories = route.directories;
     const maxDepth = mode === 'complete' ? COMPLETE_DEPTH : 6;
     const maxDirectories = mode === 'complete' ? 100000 : 12000;
+    const batchStart = directories;
     for (let cursor = route.cursor; cursor < queue.length; cursor++) {
       route.cursor = cursor;
-      if (run.resumable && this.pauseRequested) break;
+      if (run.resumable && (this.pauseRequested || directories - batchStart >= this.limits.batchDirectories)) break;
       aborted(run.signal);
       const { dir, depth } = queue[cursor];
       if (run.excluded?.some(root => norm(dir) === norm(root) || norm(dir).startsWith(norm(root) + path.sep))) { run.skipped.push({ path: 'Projeto revogado', reason: 'revoked-project' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
@@ -301,6 +335,8 @@ class DiscoveryEngine {
       let entries;
       try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
       catch (e) { run.skipped.push({ path: dir, reason: e.code || 'error' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
+      // Estreita (não elimina) a janela entre a checagem da pasta e a listagem.
+      if (!await this.safeDir(dir, run)) { visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
       if (entries.length > this.limits.entries) { run.skipped.push({ path: dir, reason: 'too-many-entries' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
       const parts = dir.toLowerCase().split(/[\\/]+/);
       const source = [...parts].reverse().map(p => SOURCE_DIRS[p]).find(Boolean) || 'unknown';
@@ -327,7 +363,8 @@ class DiscoveryEngine {
         if (lower === 'skill.md') { type = 'skill'; parser = 'frontmatter'; }
         else if (parent === 'agents' && /(?:\.agent)?\.md$/.test(lower)) { type = 'agent'; parser = 'frontmatter'; }
         else if ((parent === 'commands' || parent === 'prompts') && /(?:\.prompt)?\.md$/.test(lower)) { type = 'command'; parser = 'frontmatter'; }
-        else if (parts.includes('plugins') && (lower === 'plugin.json' || lower === 'package.json')) { type = 'plugin'; parser = 'manifestJson'; }
+        // package.json só vale como plugin em plugins/<nome>/ sem manifesto próprio; os demais são pacotes npm internos.
+        else if (parts.includes('plugins') && (lower === 'plugin.json' || (lower === 'package.json' && parts.at(-2) === 'plugins' && !entries.some(e => e.name === 'plugin.json' || /^\.[\w-]*plugin$/.test(e.name))))) { type = 'plugin'; parser = 'manifestJson'; }
         else if (lower === '.mcp.json' || lower === 'mcp.json') { type = 'config'; parser = source === 'vscode' ? 'vscodeMcp' : 'mcpJson'; }
         if (!type) continue;
         if (run.resumable && run.items.length >= this.limits.items) { run.skipped.push({ path: child, reason: 'item-limit' }); route.finished = true; break; }
@@ -346,7 +383,13 @@ class DiscoveryEngine {
     report({ done: true });
   }
 
-  describe(item, nextCache) {
+  // Só o registro global do Claude Code prova instalação, e só dentro da própria pasta de plugins.
+  installedRoots(nextCache) {
+    const plugins = path.join(this.home, '.claude', 'plugins'), key = norm(path.join(plugins, 'installed_plugins.json'));
+    return ((nextCache[key] || this.cache.files[key])?.installPaths || []).filter(p => under(p, plugins));
+  }
+
+  describe(item, nextCache, installed = []) {
     const meta = nextCache[norm(item.path)] || null;
     const kind = { skill: 'Skill', agent: 'Agente', mcp: 'Integração MCP', plugin: 'Plugin', command: 'Comando' }[item.type];
     const description = safeDescription(meta?.meta?.description);
@@ -366,15 +409,7 @@ class DiscoveryEngine {
           : `Use este recurso quando o projeto precisar de ${purpose.toLocaleLowerCase('pt-BR')}`;
     item.origin = item.tool;
     item.compatibility = item.tool === 'unknown' ? item.type === 'skill' ? 'probable' : 'unknown' : 'proven';
-    item.status = item.duplicateOf ? 'duplicate' : item.tool === 'unknown' || item.path.toLowerCase().split(/[\\/]+/).includes('cache') ? 'stored' : 'installed';
-    const parts = item.path ? item.path.toLowerCase().split(/[\\/]+/) : [];
-    item.installation = item.tool === 'unknown'
-      ? 'indeterminada'
-      : parts.includes('backup') || parts.includes('backups') || parts.includes('_backups')
-        ? 'backup'
-        : parts.includes('cache') || parts.includes('caches')
-          ? 'cache'
-          : 'deteccao-no-disco';
+    item.installation = placement(item, installed);
     item.confidence = item.tool === 'unknown' ? item.type === 'skill' ? 'medium' : 'low' : 'high';
     item.modifiedAt = meta?.mtimeMs ? new Date(meta.mtimeMs).toISOString() : null;
     item.description = {
@@ -432,6 +467,8 @@ class DiscoveryEngine {
     try {
       const fst = await handle.stat();
       if (!fst.isFile() || fst.nlink > 1 || fst.ino !== st.ino || fst.size !== st.size) throw fail('changed');
+      // Pasta trocada por junction depois da checagem muda o caminho real. Uma troca desfeita a tempo ainda passa.
+      if (norm(await fsp.realpath(file)) !== norm(file)) throw fail('changed');
       const buf = Buffer.alloc(st.size);
       let offset = 0;
       while (offset < buf.length) {
@@ -460,7 +497,7 @@ class DiscoveryEngine {
     if (entry && entry.size === st.size && entry.mtimeMs === st.mtimeMs && entry.ctimeMs === st.ctimeMs && entry.ino === String(st.ino) && entry.parser === (parser || null) && /^[a-f0-9]{64}$/.test(entry.sha256)) run.cached++;
     else {
       let buf;
-      try { buf = await this.read(file, st, run); } catch (e) { if (!e.code || e.code === 'cancelled' || e.code === 'batch-limit') throw e; run.skipped.push({ path: file, reason: e.code }); return; }
+      try { buf = await this.read(file, st, run); } catch (e) { if (!e.code || e.code === 'cancelled' || e.code === 'batch-limit') throw e; if (run.resumable) run.seen.add(key); run.skipped.push({ path: file, reason: e.code }); return; }
       entry = { parser: parser || null, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: String(st.ino), sha256: crypto.createHash('sha256').update(buf).digest('hex'), ...(parser ? PARSERS[parser](buf) : {}) };
     }
     aborted(run.signal);
