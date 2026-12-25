@@ -1,5 +1,14 @@
 # Maestro V2 — Etapa 01: handoff para Claude Code
 
+## 2.0.1: biblioteca unificada e varredura completa contínua (2026-12-25)
+
+- Interface: `renderer/discovery.js` cuida de visão geral, "Skills e agentes" e Descoberta; `renderer/app.js` expõe `managedPanel` (controles das skills gerenciadas no painel lateral) e não desenha mais cards. A tela `#skills` foi removida. CSS/WAAPI nativos; Motion não foi instalado (seria dependência nova e exigiria bundler sob a CSP atual).
+- Lotes: `runBatches` (`main/discovery.js`) roda no processo principal; `discovery-progress` ganha `{ batch, snapshot }` por lote e `queued`, `visited`, `drives`, `skipped` durante a caminhada. Pausa/cancelamento valem também entre lotes. Outras varreduras são recusadas enquanto a completa roda.
+- Itens da caminhada trazem `tree: true`. Inventários antigos não têm a marca e aparecem como "Instalado" até nova varredura.
+- Completa: profundidade 16 (era 9); `skipped` limitado a 40.000, excedente em `omitted`.
+- Varredura real nesta máquina (motor, sem tocar em `%APPDATA%`): 4 lotes, 24 s, 2 unidades, 52.427 pastas, 7.018 arquivos, 7.008 recursos (4.183 skills, 1.079 agentes, 1.013 comandos, 594 plugins, 139 MCPs), 2.790 cópias; omitidos: 2.173 exclusões intencionais, 392 por profundidade, 149 links, 34 pastas com mais de 500 itens, 4 sem permissão.
+- Pendências: pastas com mais de 500 itens são omitidas; o teto de 10.000 recursos está a cerca de 3.000 do volume atual; o inventário só é gravado quando a fila termina (pausado, o checkpoint guarda o progresso e a tela reabre com o inventário anterior); busca e filtros não foram medidos com 7.000 recursos.
+
 ## Build local sem assinatura (2026-12-13)
 
 - `npm run dist:local` gera `dist-local/win-unpacked/Maestro-Local-UNSIGNED.exe` e `dist-local/Maestro-Local-Setup-2.0.0-UNSIGNED.exe`, sem feed de atualização nem publicação automática. O instalador local não cria atalhos; um atalho pessoal separado aponta para o EXE desempacotado. A saída oficial `dist/` não foi alterada.

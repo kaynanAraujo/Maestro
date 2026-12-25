@@ -8,11 +8,16 @@ const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const YAML = require('yaml');
 const { enumerateWindowsDrives } = require('./windows-drives');
+const { categoryFor } = require('./catalog');
 
 const DISCOVERY_LIMITS = Object.freeze({ files: 2000, bytes: 64 * 1024 * 1024, file: 8 * 1024 * 1024, entries: 500, items: 10000, projects: 50, ms: 15000 });
 const SCOPES = Object.freeze(['global', 'project']);
 // Suba ao mudar o formato da entrada ou o comportamento de qualquer parser: cache de outra versão é descartado inteiro.
 const CACHE_VERSION = 6;
+// O checkpoint recusa listas enormes; o excedente vira contagem por motivo, nunca some.
+const SKIPPED_CAP = 40000;
+// A completa vai mais fundo que os demais modos; links são recusados, então não há ciclo.
+const COMPLETE_DEPTH = 16;
 const label = v => (typeof v === 'string' && v.length <= 200 && !/[\u0000-\u001f\u007f]/.test(v) ? v : null);
 const safeDescription = v => {
   if (typeof v !== 'string') return null;
@@ -141,6 +146,7 @@ class DiscoveryEngine {
     const run = { items: state?.items || [], skipped: state?.skipped || [], seen: new Set(state?.seen || []), twins: new Map(), files: 0, bytes: 0, cached: 0, signal: controller.signal, nextCache: {}, directories: state?.directories || 0, resumable: true, excluded: state?.excluded || [], totalFilesBase: state?.totalFiles || 0, totalCachedBase: state?.totalCached || 0 };
     let route;
     const started = performance.now();
+    const omitted = { ...state?.omitted };
     try {
       route = state?.route || { queue: (roots || await this.driveRoots(run)).map(dir => ({ dir: path.resolve(dir), depth: 0 })), cursor: 0, index: 0, visited: [], directories: 0 };
       if (!state) for (const adapter of this.adapters.filter(item => tools.includes(item.id))) {
@@ -166,8 +172,10 @@ class DiscoveryEngine {
       const totalFiles = (state?.totalFiles || 0) + run.files;
       const totalBytes = (state?.totalBytes || 0) + run.bytes;
       const totalCached = (state?.totalCached || 0) + run.cached;
-      const next = route.cursor < route.queue.length && !route.finished ? { version: 1, route, items: run.items, skipped: run.skipped, seen: [...run.seen], totalFiles, totalBytes, totalCached, directories: route.directories, tools, projects, excluded: run.excluded, roots: route.queue.filter(q => q.depth === 0).map(q => q.dir) } : null;
-      return { scannedAt: new Date().toISOString(), cancelled: false, paused: !!this.pauseRequested, partial: !!next || run.skipped.length > 0, items: run.items, skipped: run.skipped, stats: { files: totalFiles, batchFiles: run.files, bytes: totalBytes, cached: totalCached, directories: route.directories, queuedDirectories: route.queue.length, roots: (roots || state?.roots || []).length, durationMs: Math.round(performance.now() - started), remainingDirectories: Math.max(0, route.queue.length - route.cursor) }, checkpoint: next };
+      for (const skip of run.skipped.splice(SKIPPED_CAP)) omitted[skip.reason] = (omitted[skip.reason] || 0) + 1;
+      const elapsedMs = (state?.elapsedMs || 0) + Math.round(performance.now() - started);
+      const next = route.cursor < route.queue.length && !route.finished ? { version: 1, omitted, elapsedMs, route, items: run.items, skipped: run.skipped, seen: [...run.seen], totalFiles, totalBytes, totalCached, directories: route.directories, tools, projects, excluded: run.excluded, roots: route.queue.filter(q => q.depth === 0).map(q => q.dir) } : null;
+      return { scannedAt: new Date().toISOString(), cancelled: false, paused: !!this.pauseRequested, partial: !!next || run.skipped.length > 0, items: run.items, skipped: run.skipped, omitted, stats: { elapsedMs, files: totalFiles, batchFiles: run.files, bytes: totalBytes, cached: totalCached, directories: route.directories, queuedDirectories: route.queue.length, roots: (roots || state?.roots || []).length, durationMs: Math.round(performance.now() - started), remainingDirectories: Math.max(0, route.queue.length - route.cursor) }, checkpoint: next };
     } catch (e) {
       if (e.code !== 'cancelled') throw e;
       return { scannedAt: new Date().toISOString(), cancelled: true, partial: true, items: [], skipped: [], stats: { files: run.files, bytes: run.bytes, cached: run.cached, directories: route?.directories || 0 }, checkpoint: null };
@@ -267,9 +275,11 @@ class DiscoveryEngine {
   async scanTrees(roots, projects, tools, run, mode, progress = null) {
     const route = progress || { queue: roots.map(root => ({ dir: path.resolve(root), depth: 0 })), cursor: 0, index: 0, visited: [], directories: 0 };
     const queue = route.queue;
+    const drives = queue.filter(entry => !entry.depth).map(entry => entry.dir);
+    const report = extra => this.onProgress({ directories, files: (run.totalFilesBase || 0) + run.files, cached: (run.totalCachedBase || 0) + run.cached, items: run.items.length, queued: queue.length, visited: route.cursor, drives, skipped: run.skipped.length, ...extra });
     const visited = new Set(route.visited);
     let directories = route.directories;
-    const maxDepth = mode === 'complete' ? 9 : 6;
+    const maxDepth = mode === 'complete' ? COMPLETE_DEPTH : 6;
     const maxDirectories = mode === 'complete' ? 100000 : 12000;
     for (let cursor = route.cursor; cursor < queue.length; cursor++) {
       route.cursor = cursor;
@@ -287,7 +297,7 @@ class DiscoveryEngine {
         route.stamp = stamp;
       }
       if (directories >= maxDirectories) { run.skipped.push({ path: dir, reason: 'directory-limit' }); route.finished = true; break; }
-      if (directories % 100 === 0) this.onProgress({ directories, files: (run.totalFilesBase || 0) + run.files, cached: (run.totalCachedBase || 0) + run.cached, items: run.items.length, current: dir });
+      if (directories % 100 === 0) report({ current: dir });
       let entries;
       try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
       catch (e) { run.skipped.push({ path: dir, reason: e.code || 'error' }); visited.add(norm(dir)); route.index = 0; route.cursor = cursor + 1; continue; }
@@ -295,7 +305,7 @@ class DiscoveryEngine {
       const parts = dir.toLowerCase().split(/[\\/]+/);
       const source = [...parts].reverse().map(p => SOURCE_DIRS[p]).find(Boolean) || 'unknown';
       const scopeProject = projects.find(p => norm(dir) === norm(p) || norm(dir).startsWith(norm(p) + path.sep)) || null;
-      const target = { scope: scopeProject ? 'project' : 'global', project: scopeProject };
+      const target = { scope: scopeProject ? 'project' : 'global', project: scopeProject, tree: true };
       for (let index = route.index; index < entries.length; index++) {
         if (run.resumable && this.pauseRequested) break;
         const entry = entries[index];
@@ -304,9 +314,9 @@ class DiscoveryEngine {
         const child = path.join(dir, entry.name), lower = entry.name.toLowerCase();
         if (run.excluded?.some(root => norm(child) === norm(root) || norm(child).startsWith(norm(root) + path.sep))) { run.skipped.push({ path: 'Projeto revogado', reason: 'revoked-project' }); continue; }
         if (entry.isDirectory()) {
-          if (depth < maxDepth && (!SKIP_DIRS.has(lower) || (lower === 'cache' && parts.includes('plugins'))) && !lower.startsWith('.cache')) {
+          if (depth < maxDepth && child.length <= 1024 && (!SKIP_DIRS.has(lower) || (lower === 'cache' && parts.includes('plugins'))) && !lower.startsWith('.cache')) {
             if (queue.length < maxDirectories) queue.push({ dir: child, depth: depth + 1 });
-            else if (!run.skipped.some(s => s.reason === 'directory-limit')) run.skipped.push({ path: child, reason: 'directory-limit' });
+            else if (!route.capped) { route.capped = true; run.skipped.push({ path: child, reason: 'directory-limit' }); }
           } else if (mode === 'complete') run.skipped.push({ path: child, reason: depth >= maxDepth ? 'depth-limit' : 'policy' });
           continue;
         }
@@ -333,14 +343,15 @@ class DiscoveryEngine {
     }
     route.visited = [...visited];
     if (route.cursor >= queue.length || route.finished) route.finished = true;
-    this.onProgress({ directories, files: (run.totalFilesBase || 0) + run.files, cached: (run.totalCachedBase || 0) + run.cached, items: run.items.length, done: true });
+    report({ done: true });
   }
 
   describe(item, nextCache) {
     const meta = nextCache[norm(item.path)] || null;
-    const category = { skill: 'Skill', agent: 'Agente', mcp: 'Integração MCP', plugin: 'Plugin', command: 'Comando' }[item.type];
+    const kind = { skill: 'Skill', agent: 'Agente', mcp: 'Integração MCP', plugin: 'Plugin', command: 'Comando' }[item.type];
     const description = safeDescription(meta?.meta?.description);
-    const purpose = descriptionPurpose(category, item.name, item.type, description);
+    const category = categoryFor({ name: item.name, description });
+    const purpose = descriptionPurpose(kind, item.name, item.type, description);
     const summary = descriptionSummary(description);
     const whenToUse = description
       ? item.type === 'skill'
@@ -455,7 +466,8 @@ class DiscoveryEngine {
     aborted(run.signal);
     run.seen.add(key);
     run.nextCache[key] = entry;
-    const base = { tool: adapter.id, scope: target.scope, project: target.project, path: file, sha256: entry.sha256, size: entry.size };
+    // tree: achado só pela caminhada no disco, fora dos caminhos declarados pela ferramenta.
+    const base = { tool: adapter.id, scope: target.scope, project: target.project, path: file, sha256: entry.sha256, size: entry.size, ...(target.tree ? { tree: true } : {}) };
     // dedup por conteúdo: mesmo tipo, nome e SHA-256 em outro lugar fica marcado como duplicata, não some.
     const push = item => {
       if (run.items.length >= this.limits.items) {
@@ -474,4 +486,19 @@ class DiscoveryEngine {
   }
 }
 
-module.exports = { CACHE_VERSION, DiscoveryEngine, ADAPTERS, DISCOVERY_LIMITS, SCOPES, validateProject, PARSERS };
+// Continua os lotes até esvaziar a fila, o usuário parar ou um lote não avançar.
+async function runBatches(nextBatch, { resume = false, stopped = () => false, onBatch = () => {} } = {}) {
+  let batches = 0, mark = '';
+  for (;;) {
+    const result = await nextBatch(resume || batches > 0);
+    if (!result || result.cancelled) return result;
+    onBatch(result, ++batches);
+    const state = result.checkpoint;
+    if (!state) return { ...result, batches };
+    const now = [state.route.cursor, state.route.index, state.totalFiles, state.items.length].join(':');
+    if (stopped() || now === mark) return { ...result, batches };
+    mark = now;
+  }
+}
+
+module.exports = { runBatches, COMPLETE_DEPTH, SKIPPED_CAP, CACHE_VERSION, DiscoveryEngine, ADAPTERS, DISCOVERY_LIMITS, SCOPES, validateProject, PARSERS };

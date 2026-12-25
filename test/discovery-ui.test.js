@@ -17,6 +17,10 @@ class Element {
   get options() { return this.children; }
 }
 
+// card > cabeçalho > título > h3 / rodapé > selos
+const cardName = card => card.children[0].children[1].children[0];
+const cardFoot = card => card.children[2].children.map(c => c.textContent);
+
 test('renderer trata metadados como texto, revoga projeto e ignora varredura obsoleta', async () => {
   const elements = new Map(), nav = new Element('button');
   const $ = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
@@ -36,8 +40,8 @@ test('renderer trata metadados como texto, revoga projeto e ignora varredura obs
   await nav.onclick();
   const first = $('discScan').onclick(); release(); await first;
   const row = $('discRows').children[0];
-  assert.equal(row.children[0].children[0].textContent, item.name);
-  assert.equal(row.children[0].children[0].children.length, 0, 'metadado não cria elemento HTML');
+  assert.equal(cardName(row).textContent, item.name);
+  assert.equal(cardName(row).children.length, 0, 'metadado não cria elemento HTML');
   row.onkeydown({ key: 'Enter', preventDefault() {} });
   assert.equal(drawerTrigger, row);
   const stale = $('discScan').onclick();
@@ -74,12 +78,14 @@ test('biblioteca sinaliza parcial, mantém inventário ao cancelar, mostra novos
   await nav.onclick();
   await $('discScan').onclick();
   for (const id of ['discPartial', 'libPartial', 'ovPartial']) { assert.equal($(id).classList.contains('hidden'), false, id); assert.match($(id).textContent, /parcial/); }
-  assert.equal($('discRows').children.length, 150, 'DOM limitado por página');
+  assert.equal($('discRows').children.length, 60, 'DOM limitado por página');
   assert.equal($('discMore').classList.contains('hidden'), false);
-  $('discMore').onclick();
+  for (let page = 0; page < 3; page++) $('discMore').onclick();
   assert.equal($('discRows').children.length, 201);
-  assert.equal($('discRows').children[0]['data-ident'], 'shared', 'mesmo tipo e nome em Claude Code e Codex usa identidade compartilhada');
-  assert.equal($('discRows').children[1]['data-ident'], 'claude');
+  const twins = $('discRows').children.filter(c => cardName(c).textContent === 'skill-0');
+  assert.deepEqual(twins.map(c => c['data-ident']).sort(), ['claude', 'codex'], 'cada card mantém a identidade da ferramenta');
+  assert.ok(twins.every(c => cardFoot(c).includes('Compartilhado')), 'mesmo tipo, nome e hash em duas ferramentas');
+  assert.equal($('discRows').children.filter(c => cardFoot(c).includes('Compartilhado')).length, 2);
   assert.equal($('ovShared').textContent, '2', 'conta os itens com identidade compartilhada, como a barra');
   $('discSearch').value = 'Codex'; $('discSearch').oninput();
   assert.equal($('discRows').children.length, 1, 'busca encontra a ferramenta');
@@ -88,9 +94,9 @@ test('biblioteca sinaliza parcial, mantém inventário ao cancelar, mostra novos
   assert.equal($('discRows').children.length, 2, 'filtro de compartilhados usa identidade por tipo e nome');
   $('discSharedOnly').checked = false; $('discSharedOnly').onchange();
   $('discSort').value = 'name-desc'; $('discSort').onchange();
-  assert.equal($('discRows').children[0].children[0].children[0].textContent, 'skill-99', 'ordenação por nome preserva a paginação');
+  assert.equal(cardName($('discRows').children[0]).textContent, 'skill-99', 'ordenação por nome preserva a paginação');
   $('discSort').value = ''; $('discSort').onchange();
-  $('discMore').onclick();
+  for (let page = 0; page < 3; page++) $('discMore').onclick();
   await $('discScan').onclick();
   assert.match($('discStatus').textContent, /cancelada.*mantido/);
   assert.equal($('discRows').children.length, 201, 'cancelamento não substitui o inventário');
@@ -157,4 +163,68 @@ test('controles da varredura completa pausam, retomam e descartam checkpoint', a
   await $('discDiscard').onclick();
   assert.equal(cancelled, 1);
   assert.equal($('discResume').classList.contains('hidden'), true);
+});
+
+test('lotes chegam à biblioteca sem duplicar, unem skills gerenciadas e separam instalado de descoberto', async () => {
+  const elements = new Map(), nav = new Element('button');
+  const $ = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  const node = (tag, text, className) => { const el = new Element(tag); if (text !== undefined) el.textContent = String(text); if (className) el.classList.add(className); return el; };
+  const mk = (id, extra = {}) => ({ id, tool: 'claude-code', type: 'skill', scope: 'global', name: id, path: `C:\\u\\skills\\${id}\\SKILL.md`, sha256: 'c'.repeat(64), size: 1, status: 'installed', ...extra });
+  const skill = { name: 'propria', mode: 'Só manual', description: 'Faz algo.', note: { paraQueServe: 'Serve.', categoria: 'Web' } };
+  let release, onProgress, opened;
+  const call = async name => {
+    if (name === 'config') return { skillsPath: 'C:\\u\\skills' };
+    if (name === 'discoveryMonitorState') return { enabled: false, status: 'off', watchers: 0, history: [] };
+    if (name === 'discoveryGlobalScan') return new Promise(resolve => { release = resolve; });
+    throw Error(name);
+  };
+  const context = { $, node, call, confirm: () => true, showToast: () => {}, showDetails: () => {}, closeDetails: () => {}, action: async fn => fn(), document: { querySelector: () => nav }, window: { maestro: { onDiscoveryMonitor: () => {}, onDiscoveryProgress: fn => { onProgress = fn; } }, maestroSkills: () => [skill, { name: 'sumida', missing: true, note: {} }], managedPanel: async s => { opened = s.name; return new Element(); } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'discovery.js'), 'utf8'), context);
+  await nav.onclick();
+  assert.deepEqual($('discRows').children.map(c => cardName(c).textContent), ['propria'], 'skill gerenciada aparece mesmo sem varredura');
+  assert.equal($('ovTotal').textContent, '1', 'skill ausente não conta como recurso encontrado');
+  $('discStatusFilter').value = 'missing'; $('discStatusFilter').onchange();
+  assert.deepEqual($('discRows').children.map(c => cardName(c).textContent), ['sumida']);
+  $('discStatusFilter').value = ''; $('discStatusFilter').onchange();
+  const pending = $('libScanAll').onclick();
+  const batch = [mk('propria'), mk('fora', { tree: true })];
+  onProgress({ batch: 1, snapshot: batch });
+  onProgress({ batch: 2, snapshot: [...batch, mk('nova', { tool: 'codex', duplicateOf: 'fora' })] });
+  assert.deepEqual($('discRows').children.map(c => cardName(c).textContent), ['fora', 'propria'], 'cópia idêntica fica recolhida');
+  assert.deepEqual($('discRows').children.map(c => cardFoot(c)[0]), ['Descoberto', 'Instalado']);
+  assert.ok(cardFoot($('discRows').children[0]).includes('+1 cópia'));
+  assert.equal($('ovTotal').textContent, '2', 'arquivos copiados não contam como recursos');
+  $('discStatusFilter').value = 'duplicate'; $('discStatusFilter').onchange();
+  assert.deepEqual($('discRows').children.map(c => cardName(c).textContent), ['nova']);
+  $('discStatusFilter').value = ''; $('discStatusFilter').onchange();
+  $('discRows').children[1].onclick(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(opened, 'propria', 'controles do Claude Code só no card gerenciado');
+  opened = null; $('discRows').children[0].onclick(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(opened, null);
+  release({ scannedAt: new Date().toISOString(), cancelled: false, partial: true, items: batch, skipped: [{ path: 'C:\\Windows', reason: 'policy' }, { path: 'C:\\negado', reason: 'EPERM' }, { path: 'C:\\ruim', reason: 'EIO' }], omitted: { policy: 5 }, stats: { files: 2, cached: 0 } });
+  await pending;
+  assert.deepEqual($('skipSummary').children.map(li => li.textContent), ['Exclusões intencionais: 6', 'Sem permissão: 1', 'Erros: 1']);
+  assert.equal($('scanPanel')['data-tone'], 'yellow');
+  assert.match($('livePercent').textContent, /parcial/, 'cobertura incompleta não vira 100%');
+  $('skipSearch').value = 'negado'; $('skipSearch').oninput();
+  assert.equal($('discSkipped').children.length, 1);
+});
+
+test('somente exclusões intencionais contam como concluída no escopo', async () => {
+  const elements = new Map(), nav = new Element('button');
+  const $ = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  const node = (tag, text) => { const el = new Element(tag); if (text !== undefined) el.textContent = String(text); return el; };
+  const call = async name => {
+    if (name === 'config') return {};
+    if (name === 'discoveryMonitorState') return { enabled: false, status: 'off', watchers: 0, history: [] };
+    if (name === 'discoveryGlobalScan') return { scannedAt: new Date().toISOString(), partial: true, items: [], skipped: [{ path: 'C:\\Windows', reason: 'policy' }], stats: { files: 0, cached: 0 } };
+    throw Error(name);
+  };
+  const context = { $, node, call, confirm: () => true, showToast: () => {}, showDetails: () => {}, closeDetails: () => {}, action: async fn => fn(), document: { querySelector: () => nav }, window: { maestro: { onDiscoveryMonitor: () => {} } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'discovery.js'), 'utf8'), context);
+  await nav.onclick();
+  await $('discScan').onclick();
+  assert.equal($('scanPanel')['data-tone'], 'green');
+  assert.equal($('libPartial').classList.contains('hidden'), true);
+  assert.equal($('discSkippedBox').classList.contains('hidden'), false, 'a exclusão continua visível no relatório');
 });

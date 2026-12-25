@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { COMPLETE_DEPTH } = require('./discovery');
 
 const INVENTORY_VERSION = 1;
 const HISTORY_VERSION = 1;
@@ -75,7 +76,7 @@ function loadCheckpoint(file, allowedRoots, authorizedProjects) {
   if (!Number.isSafeInteger(data.route.cursor) || data.route.cursor < 0 || data.route.cursor > data.route.queue.length || !Number.isSafeInteger(data.route.index) || data.route.index < 0 || data.route.index > 500) return null;
   if (![data.totalFiles, data.totalBytes, data.totalCached, data.route.directories].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 1000000000)) return null;
   if (!data.roots.every(root => typeof root === 'string' && path.isAbsolute(root) && allowedRoots.some(allowed => projectKey(root) === projectKey(allowed)))) return null;
-  if (!data.route.queue.every(entry => entry && typeof entry.dir === 'string' && path.isAbsolute(entry.dir) && entry.dir.length <= 1024 && Number.isSafeInteger(entry.depth) && entry.depth >= 0 && entry.depth <= 9 && data.roots.some(root => within(path.resolve(entry.dir), root)))) return null;
+  if (!data.route.queue.every(entry => entry && typeof entry.dir === 'string' && path.isAbsolute(entry.dir) && entry.dir.length <= 1024 && Number.isSafeInteger(entry.depth) && entry.depth >= 0 && entry.depth <= COMPLETE_DEPTH && data.roots.some(root => within(path.resolve(entry.dir), root)))) return null;
   if (!data.route.visited.every(dir => typeof dir === 'string' && path.isAbsolute(dir) && data.roots.some(root => within(path.resolve(dir), root)))) return null;
   if (!data.seen.every(file => typeof file === 'string' && path.isAbsolute(file) && data.roots.some(root => within(path.resolve(file), root)))) return null;
   if (!data.items.every(item => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.type === 'string' && typeof item.tool === 'string' && (item.path == null || (typeof item.path === 'string' && path.isAbsolute(item.path) && data.roots.some(root => within(path.resolve(item.path), root)))))) return null;
@@ -83,6 +84,7 @@ function loadCheckpoint(file, allowedRoots, authorizedProjects) {
   if (!Array.isArray(data.projects) || data.projects.length > 50 || !data.projects.every(project => typeof project === 'string' && path.isAbsolute(project))) return null;
   if (!Array.isArray(data.tools) || data.tools.length > 6 || !data.tools.every(tool => ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'].includes(tool))) return null;
   if (data.excluded && (!Array.isArray(data.excluded) || data.excluded.length > 50 || !data.excluded.every(project => typeof project === 'string' && path.isAbsolute(project)))) return null;
+  if (data.omitted && !Object.values(data.omitted).every(value => Number.isSafeInteger(value) && value >= 0)) return null;
   const authorized = new Set((authorizedProjects || []).map(projectKey));
   const revoked = (data.projects || []).filter(project => !authorized.has(projectKey(project)));
   data.projects = (data.projects || []).filter(project => authorized.has(projectKey(project)));

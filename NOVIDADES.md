@@ -1,5 +1,13 @@
 # Novidades do Maestro
 
+## 2.0.1 — 25/12/2026
+
+- Novo visual, com menos texto e hierarquia mais clara. Cada ferramenta tem sua cor.
+- "Skills e agentes" reúne a antiga Biblioteca e a tela de Skills do Claude Code, em cards ou lista. Os detalhes abrem num painel lateral.
+- "Escanear todo o computador" continua sozinho pelos lotes de 2.000 arquivos, com pausa, cancelamento e retomada.
+- A Descoberta mostra progresso estimado, discos, lotes e um relatório pesquisável do que ficou de fora e por quê.
+- "Instalado" agora vale só para recursos em caminhos da própria ferramenta; o que é achado pelo disco aparece como "Descoberto".
+
 ## 2.0.0 — 13/12/2026
 
 - Biblioteca unificada de Skills, agentes, MCPs, plugins e comandos de Claude Code, Codex, VS Code/Copilot, Cursor, Gemini CLI e OpenCode, com busca, filtros, ordenação, detalhes e indicação de duplicatas.

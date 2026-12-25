@@ -380,6 +380,10 @@ Na etapa anterior, os 9 restantes eram o `electron` (entregue; fase própria), o
 
 ## Status final
 
+### 2.0.1 — varredura completa contínua e interface (2026-12-25)
+
+Mudanças que tocam limites: a completa continua os lotes sozinha após a confirmação única; profundidade subiu de 9 para 16; o checkpoint aceita essa profundidade; a lista de omitidos é limitada a 40.000 com contagem do excedente. Inalterados: 2.000 arquivos e 64 MiB por lote, 8 MiB por arquivo, 500 entradas por pasta, 100.000 pastas, 10.000 itens, recusa de links/hardlinks, exclusão de unidades de rede, revalidação de permissões a cada lote, leitura passiva, CSP, sandbox, `contextIsolation`, schemas IPC e canais do preload. Nenhum canal ou dependência nova. Importação, instalação, atualização e restauração de Skills seguem bloqueadas. Metadados continuam renderizados por `textContent`. TOCTOU não foi eliminado. Validação: `node --test` 166/166, lint, `git diff --check`, benchmark e Electron real em árvore controlada. Distribuição segue bloqueada sem Authenticode.
+
 ### Maestro V2 — Etapa 04 (interface), 2026-12-11
 
 Busca, filtros, ordenação, detalhes e cópia de informações usam somente dados já expostos pelo IPC. A cópia usa o canal `copy-text` com validação existente; textos descobertos continuam renderizados por `textContent`. CSP, sandbox, contextIsolation, IPC e motor de descoberta não foram alterados. A interface distingue compatibilidade, presença em disco e avaliação de segurança. Resultado parcial e limite de 2.000 arquivos permanecem explícitos. `node --test` 147/147, lint, `git diff --check`, benchmark e Electron real passaram; nenhuma dependência, instalação, push, deploy ou distribuição. A execução inicial do Electron no AppContainer encontrou a ACL local conhecida; a validação passou fora desse isolamento sem alterar ACL.

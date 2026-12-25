@@ -31,7 +31,7 @@ test('migração registra formato 4, cria backup e preserva dados pessoais', t =
 test('versão semântica consta no changelog e no nome previsto do instalador', () => {
   const pkg = require('../package.json');
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
-  assert.equal(pkg.version, '2.0.0');
+  assert.equal(pkg.version, '2.0.1');
   const lock = require('../package-lock.json');
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);

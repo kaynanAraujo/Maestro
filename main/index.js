@@ -8,7 +8,7 @@ const { UpdateManager } = require('./updater');
 const { SkillUpdates } = require('./skill-updates');
 const { validateChannel } = require('./ipc-schema');
 const { withQuarantineRoom } = require('./security');
-const { DiscoveryEngine, validateProject, DISCOVERY_LIMITS } = require('./discovery');
+const { DiscoveryEngine, validateProject, runBatches, DISCOVERY_LIMITS } = require('./discovery');
 const { DiscoveryMonitor } = require('./discovery-monitor');
 const { loadInventory, saveInventory, loadHistory, appendHistory, filterInventoryByProjects, loadCheckpoint, saveCheckpoint, clearCheckpoint } = require('./discovery-persistence');
 app.setName('Maestro');
@@ -156,6 +156,9 @@ else {
   };
   const discoveryEngine = () => (discovery ||= new DiscoveryEngine({ cache: (() => { try { return JSON.parse(fs.readFileSync(discoveryCache(), 'utf8')); } catch { return null; } })(), onProgress: progress => { if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', progress); } }));
   let lastDiscoveryItems = new Map();
+  // completeStop: 'pause' | 'cancel' pedido pelo usuário, inclusive no intervalo entre lotes.
+  let completeRunning = false, completeStop = null;
+  const busyGuard = () => { if (completeRunning) throw Error('Descoberta já em andamento.'); };
   const completeState = async () => {
     const roots = await discoveryEngine().driveRoots({ skipped: [] });
     const projects = [];
@@ -168,6 +171,7 @@ else {
     const engine = discoveryEngine();
     if (engine.controller) throw Error('Descoberta já em andamento.');
     const state = await completeState();
+    if (completeStop === 'cancel') return { cancelled: true, partial: true, items: [], skipped: [], stats: {} };
     if (resume && !state) throw Error('Nenhuma varredura completa retomável encontrada.');
     if (!resume && state) throw Error('Há uma varredura completa pausada. Retome ou cancele antes de iniciar outra.');
     if (!resume) {
@@ -178,8 +182,10 @@ else {
     for (const project of (store.config.discoveryProjects || []).slice(0, DISCOVERY_LIMITS.projects)) {
       try { projects.push(await validateProject(project)); } catch { /* revogado ou inacessível */ }
     }
-    const result = await engine.completeBatch({ state, projects, tools: state?.tools || ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'] });
-    if (result.cancelled) { clearCheckpoint(discoveryCheckpoint()); return result; }
+    const running = engine.completeBatch({ state, projects, tools: state?.tools || ['claude-code', 'codex', 'cursor', 'gemini-cli', 'opencode', 'vscode'] });
+    if (completeStop === 'pause') engine.pause();
+    const result = await running;
+    if (result.cancelled || completeStop === 'cancel') { clearCheckpoint(discoveryCheckpoint()); return { ...result, cancelled: true, checkpoint: null }; }
     store.save(discoveryCache(), engine.cache, { backup: false });
     if (result.checkpoint) saveCheckpoint(discoveryCheckpoint(), result.checkpoint);
     else clearCheckpoint(discoveryCheckpoint());
@@ -191,13 +197,26 @@ else {
       Object.assign(item, correction, { manual: true, description: { ...item.description, purpose: correction.purpose, whenToUse: correction.whenToUse, category: correction.category, source: 'manual' } });
     }
     lastDiscoveryItems = new Map(result.items.map(item => [item.id, item]));
-    if (!result.checkpoint) saveInventory(discoveryInventory(), result, 'complete', store.config.discoveryProjects || []);
-    persistDiscoveryHistory({ at: result.scannedAt, mode: 'complete', cancelled: false, partial: result.partial, files: result.stats.files, cached: result.stats.cached, items: result.items.length, skipped: result.skipped.length, paused: !!result.checkpoint });
-    const { checkpoint, ...publicResult } = result;
-    return { ...publicResult, resumable: !!checkpoint };
+    return result;
+  };
+  const runComplete = async resume => {
+    busyGuard();
+    completeRunning = true; completeStop = null;
+    try {
+      let result = await runBatches(runCompleteBatch, {
+        resume, stopped: () => completeStop,
+        onBatch: (batch, number) => { if (win && !win.isDestroyed()) win.webContents.send('discovery-progress', { batch: number, snapshot: batch.items, stats: batch.stats }); }
+      });
+      if (!result) return null;
+      if (completeStop === 'cancel') result = { ...result, cancelled: true, checkpoint: null };
+      else if (!result.checkpoint) saveInventory(discoveryInventory(), result, 'complete', store.config.discoveryProjects || []);
+      persistDiscoveryHistory({ at: result.scannedAt || new Date().toISOString(), mode: 'complete', cancelled: !!result.cancelled, partial: !!result.partial, files: result.stats?.files || 0, cached: result.stats?.cached || 0, items: (result.items || []).filter(item => item.type !== 'tool').length, skipped: result.skipped?.length || 0, paused: !!result.checkpoint, directories: result.stats?.directories || 0, durationMs: result.stats?.elapsedMs || 0, batches: result.batches || 0 });
+      const { checkpoint, ...publicResult } = result;
+      return { ...publicResult, resumable: !!checkpoint };
+    } finally { completeRunning = false; }
   };
   const runAutoDiscovery = async () => {
-    if (await completeState()) return;
+    if (completeRunning || await completeState()) return;
     const engine = discoveryEngine();
     const roots = [];
     for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
@@ -216,13 +235,15 @@ else {
     persistDiscoveryHistory({ at: result.scannedAt || new Date().toISOString(), mode: 'fast', cancelled: !!result.cancelled, partial: !!result.partial, files: result.stats?.files || 0, cached: result.stats?.cached || 0, items: (result.items || []).filter(item => item.type !== 'tool').length, skipped: result.skipped?.length || 0, automatic: true });
   };
   handle('discovery-scan', (async ({ tools, scopes }) => {
+    busyGuard();
     const engine = discoveryEngine();
     const result = await engine.scan({ tools, scopes, projects: store.config.discoveryProjects || [] });
     if (!result.cancelled) store.save(discoveryCache(), engine.cache, { backup: false });
     return result;
   }));
   handle('discovery-global-scan', (async ({ mode, tools, scopes }) => {
-    if (mode === 'complete') return runCompleteBatch(false);
+    if (mode === 'complete') return runComplete(false);
+    busyGuard();
     const engine = discoveryEngine();
     const roots = [];
     for (const root of (store.config.discoveryRoots || []).slice(0, DISCOVERY_LIMITS.projects)) {
@@ -264,9 +285,9 @@ else {
     const state = await completeState();
     return state ? { resumable: true, files: state.totalFiles, items: state.items.length, directories: state.route.directories, skipped: state.skipped.length } : { resumable: false };
   }));
-  handle('discovery-complete-resume', (() => runCompleteBatch(true)));
-  handle('discovery-complete-pause', (() => discovery?.pause() || false));
-  handle('discovery-complete-cancel', (() => { const active = discovery?.cancel() || false; clearCheckpoint(discoveryCheckpoint()); return active; }));
+  handle('discovery-complete-resume', (() => runComplete(true)));
+  handle('discovery-complete-pause', (() => { if (completeRunning) completeStop = 'pause'; return discovery?.pause() || completeRunning; }));
+  handle('discovery-complete-cancel', (() => { if (completeRunning) completeStop = 'cancel'; const active = discovery?.cancel() || completeRunning; clearCheckpoint(discoveryCheckpoint()); return active; }));
   handle('discovery-auto-scan-state', (() => ({ enabled: store.config.discoveryAutoScanEnabled === true })));
   handle('discovery-auto-scan-set', (enabled => {
     store.config.discoveryAutoScanEnabled = enabled;
@@ -316,6 +337,7 @@ else {
   handle('discovery-project-remove', (async dir => {
     store.config.discoveryProjects = (store.config.discoveryProjects || []).filter(x => x !== dir);
     store.save(store.configFile, store.config);
+    if (completeRunning) completeStop = 'cancel';
     discovery?.cancel();
     clearCheckpoint(discoveryCheckpoint());
     const persisted = loadInventory(discoveryInventory(), store.config.discoveryProjects || []);

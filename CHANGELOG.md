@@ -1,5 +1,19 @@
 # Histórico de mudanças
 
+## 2.0.1 — 25/12/2026
+
+### Interface
+
+- Menu reduzido a sete telas. A tela "Skills do Claude Code" foi incorporada a "Skills e agentes"; modo, anotações, categoria e remoção ficam no painel lateral, só para skills gerenciadas.
+- Grade de cards paginada em 60, com visualização em lista, filtros por ferramenta, tipo, categoria, escopo e status, filtros recolhíveis e busca por várias palavras.
+- Animações em CSS (transform e opacity), sem dependência nova; `prefers-reduced-motion` respeitado.
+
+### Descoberta
+
+- A varredura completa continua os lotes no processo principal até esgotar a fila, o usuário pausar ou cancelar, ou um lote não avançar. O checkpoint é relido e revalidado a cada lote; o histórico recebe um resumo por execução.
+- Omissões além de 40.000 viram contagem por motivo, para não invalidar o checkpoint.
+- Recursos achados só pela caminhada no disco são marcados como tal. A categoria passa a ser inferida pelo catálogo local em vez de repetir o tipo.
+
 ## 2.0.0 — 13/12/2026
 
 ### Empacotamento pessoal
