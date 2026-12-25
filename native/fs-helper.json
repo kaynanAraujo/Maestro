@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "file": "bin/maestro-fs-helper.exe",
+  "sha256": "adcb61e96d6cae4953d6822bcdaeabc040fbbbb9ec328a0db249495693744814",
+  "sourceSha256": "98b6dca62cf2799959e3104b406b63eafa6207f580efc1bd5a3d83391753a0ab",
+  "compiler": "C:\\WINDOWS\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+  "builtAt": "2026-12-03T10:39:53.829Z"
+}

@@ -1,5 +1,23 @@
 # Novidades do Maestro
 
+## 2.0.1 — 25/12/2026
+
+- Novo visual, com menos texto e hierarquia mais clara. Cada ferramenta tem sua cor.
+- "Skills e agentes" reúne a antiga Biblioteca e a tela de Skills do Claude Code, em cards ou lista. Os detalhes abrem num painel lateral.
+- "Escanear todo o computador" continua sozinho pelos lotes de 2.000 arquivos, com pausa, cancelamento e retomada.
+- A Descoberta mostra progresso estimado, discos, lotes e um relatório pesquisável do que ficou de fora e por quê.
+- "Instalado" agora vale só para recursos em caminhos da própria ferramenta; o que é achado pelo disco aparece como "Descoberto".
+
+## 2.0.0 — 13/12/2026
+
+- Biblioteca unificada de Skills, agentes, MCPs, plugins e comandos de Claude Code, Codex, VS Code/Copilot, Cursor, Gemini CLI e OpenCode, com busca, filtros, ordenação, detalhes e indicação de duplicatas.
+- Varreduras rápida, incremental, personalizada e completa. A completa examina unidades locais acessíveis em lotes, mostra progresso e resultado parcial e pode ser retomada após reiniciar.
+- Inventário, histórico, cache e correções manuais persistentes; descoberta automática e monitoramento opcionais.
+- Novo painel e identidade visual para Maestro, Claude Code e Codex, com layout responsivo e suporte a movimento reduzido.
+- Descrições e orientações de uso locais em português quando geradas pelo aplicativo; metadados originais são preservados sem tradução integral.
+- Inicialização local corrigida para `ELECTRON_RUN_AS_NODE`; pastas auxiliares `.trash`, `learned` e `synced` sem manifesto deixam de gerar avisos indevidos.
+- Descoberta passiva e proteções de Electron mantidas. Instalação, importação, atualização e restauração de Skills seguem bloqueadas sem scanner aprovado. A distribuição do EXE 2.0.0 depende de assinatura Authenticode válida.
+
 ## 1.6.3 — 23/11/2026
 
 - Primeiro instalador preparado para distribuição pública pelo GitHub Releases.

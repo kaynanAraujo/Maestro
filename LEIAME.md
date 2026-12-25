@@ -35,8 +35,6 @@ O número segue `MAIOR.MENOR.CORREÇÃO`: aumente **CORREÇÃO** para corrigir u
 
 Em **Configurações → Sobre o Maestro**, veja a versão, a data do build, a pasta de dados e as novidades. O botão de diagnóstico copia essas informações e os erros recentes. O formato dos dados fica em `%APPDATA%\Maestro\formato.json`; migrações fazem backup antes de atualizar.
 
-O script antigo está em `legado\maestro.ps1` para consulta. O catálogo original permanece em `catalogo.json`; o aplicativo usa a cópia em `%APPDATA%\Maestro` após a migração.
-
 ## Ícone
 
 O ícone é criado a partir de `assets\maestro.svg`. Para gerar novamente o PNG e o ICO, execute `npm.cmd run icon`; `npm.cmd run dist` também faz isso antes de construir o instalador.

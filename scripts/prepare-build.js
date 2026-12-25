@@ -6,7 +6,7 @@ const root = path.join(__dirname, '..');
 const version = require(path.join(root, 'package.json')).version;
 const changes = fs.readFileSync(path.join(root, 'NOVIDADES.md'), 'utf8');
 if (!changes.includes(`## ${version} `)) throw Error(`NOVIDADES.md não contém a versão ${version}.`);
-const sourceFiles = ['package.json', 'NOVIDADES.md', 'assets/maestro.svg', 'dados/catalogo.json'];
+const sourceFiles = ['package.json', 'NOVIDADES.md', 'assets/maestro.svg', 'dados/catalogo.json', 'native/maestro-fs-helper.cs'];
 for (const name of fs.readdirSync(path.join(root, 'scripts'))) if (name.endsWith('.js')) sourceFiles.push(`scripts/${name}`);
 for (const folder of ['main', 'preload', 'renderer']) {
   for (const name of fs.readdirSync(path.join(root, folder))) if (name.endsWith('.js') || name.endsWith('.html') || name.endsWith('.css')) sourceFiles.push(`${folder}/${name}`);
